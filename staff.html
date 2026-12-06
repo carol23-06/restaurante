@@ -1,0 +1,81 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panel del personal</title><link rel="stylesheet" href="style.css"></head><body>
+<header><span>Panel del personal</span><button class="g" id="out" hidden>Salir</button></header>
+<main id="login"><div class="card"><p><input id="em" type="email" placeholder="Email" autocomplete="username"></p><p><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password"></p><button id="go">Entrar</button> <span class="m" id="err"></span></div></main>
+<div id="panel" hidden><nav id="nav"><button data-v="s" hidden>Sala</button><button data-v="k" hidden>Cocina</button><button data-v="c" hidden>Carta</button></nav>
+<main><div id="s" hidden></div><div id="k" hidden></div><div id="c" hidden></div></main></div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<script type="module">
+import {firebaseConfig as cfg,HORAS_SESION as H} from "./firebase-config.js";
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import {getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,addDoc,collection,query,where,onSnapshot,Timestamp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+const $=s=>document.querySelector(s),eur=n=>n.toFixed(2).replace(".",",")+" €";
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const app=initializeApp(cfg),auth=getAuth(app),db=getFirestore(app);
+const ROLES={sala:["s"],cocina:["k"],admin:["s","k","c"]};
+let started=false,tables={},orders=[],menu=[],audio;
+$("#go").onclick=()=>signInWithEmailAndPassword(auth,$("#em").value,$("#pw").value).catch(()=>$("#err").textContent="Email o contraseña incorrectos");
+$("#out").onclick=()=>signOut(auth).then(()=>location.reload());
+function show(v){document.querySelectorAll("nav button").forEach(b=>b.className=b.dataset.v===v?"":"s");["s","k","c"].forEach(x=>$("#"+x).hidden=x!==v)}
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>show(b.dataset.v));
+onAuthStateChanged(auth,async u=>{
+  if(!u||u.isAnonymous){$("#login").hidden=false;$("#panel").hidden=true;$("#out").hidden=true;return}
+  const sd=await getDoc(doc(db,"staff",u.uid)),vs=ROLES[sd.exists()&&sd.data().rol];
+  if(!vs){$("#err").textContent="Esta cuenta no tiene un rol válido (sala, cocina o admin)";signOut(auth);return}
+  $("#login").hidden=true;$("#panel").hidden=false;$("#out").hidden=false;
+  document.querySelectorAll("nav button").forEach(b=>b.hidden=!vs.includes(b.dataset.v));$("#nav").style.display=vs.length<2?"none":"flex";
+  if(!started){started=true;start(vs)}
+});
+function start(vs){
+  if(vs.includes("k")){let first=true;
+    onSnapshot(query(collection(db,"orders"),where("status","in",["nuevo","preparando"])),s=>{
+      if(!first&&s.docChanges().some(c=>c.type==="added"))beep();first=false;
+      orders=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.createdAt?.seconds??1e12)-(b.createdAt?.seconds??1e12));renderK()});
+    setInterval(renderK,30000)}
+  if(vs.includes("s"))onSnapshot(collection(db,"tables"),s=>{tables={};s.docs.forEach(d=>tables[d.id]=d.data());renderS()});
+  if(vs.includes("c"))onSnapshot(collection(db,"menu"),s=>{menu=s.docs.map(d=>({id:d.id,...d.data()}));renderC()});
+  show(vs[0]);
+}
+function beep(){try{audio=audio||new AudioContext();const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+.25)}catch(e){}}
+
+// ---- COCINA: recuento total + pedidos por mesa (los que más esperan, arriba)
+const key=i=>i.name+(i.extras.length?" + "+i.extras.map(e=>e.name).join(", "):"");
+function renderK(){
+  if(!orders.length){$("#k").innerHTML='<div class="msg"><b>Sin pedidos pendientes</b>Los nuevos aparecerán aquí con un aviso sonoro.</div>';return}
+  const tot={};orders.forEach(o=>o.items.forEach(i=>{const k=key(i);tot[k]=(tot[k]||0)+i.qty}));
+  const mins=o=>o.createdAt?Math.max(0,Math.floor((Date.now()-o.createdAt.seconds*1000)/60000)):0;
+  $("#k").innerHTML=`<div class="card"><b>Total pendiente</b><div style="margin-top:6px">`+Object.entries(tot).map(([k,q])=>`<div style="padding:3px 0"><b>${q}×</b> ${esc(k)}</div>`).join("")+`</div></div><h2>Pedidos por mesa (arriba, los que más esperan)</h2>`+
+  orders.map(o=>`<div class="card"><div class="row"><b>Mesa ${esc(o.mesa)}</b><span><span class="tag ${o.status==="nuevo"?"n":""}">${o.status}</span> <span class="m">hace ${mins(o)} min</span></span></div>`+
+  o.items.map(i=>`<div style="padding:4px 0">${i.qty}× <b>${esc(i.name)}</b>${i.extras.length?`<span class="m"> + ${i.extras.map(e=>esc(e.name)).join(", ")}</span>`:""}</div>`).join("")+
+  `<div style="margin-top:8px">${o.status==="nuevo"?`<button class="w" data-o="${o.id}" data-s="preparando">Empezar</button> `:""}<button data-o="${o.id}" data-s="listo">Hecho</button></div></div>`).join("");
+  document.querySelectorAll("[data-o]").forEach(b=>b.onclick=()=>updateDoc(doc(db,"orders",b.dataset.o),{status:b.dataset.s}));
+}
+
+// ---- SALA: esquema de mesas con la cuenta de cada una
+let N=+localStorage.nMesas||10;
+function renderS(){
+  let h=`<div class="row" style="align-items:center;margin-bottom:10px"><span class="m">Número de mesas</span><input type="number" min="1" max="99" value="${N}" id="nm" style="width:80px"></div><div class="grid">`;
+  for(let i=1;i<=N;i++){const t=tables[i],act=t&&t.active&&t.expiresAt.toMillis()>Date.now();
+    h+=`<div class="card" style="${act?"border-color:var(--acc)":""}"><div class="row"><b>Mesa ${i}</b><span class="tag ${act&&!t.ownerUid?"n":""}">${act?(t.ownerUid?"En uso":"Sin escanear"):"Libre"}</span></div><div class="p" style="font-size:26px;margin:10px 0">${act?eur(t.cuenta||0):"–"}</div>${act?`<button class="w" data-cobrar="${i}">Cobrar y cerrar</button>`:`<button data-open="${i}">Activar</button>`}</div>`}
+  $("#s").innerHTML=h+"</div>";
+  $("#nm").onchange=e=>{N=Math.max(1,Math.min(99,+e.target.value||10));localStorage.nMesas=N;renderS()};
+  document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>setDoc(doc(db,"tables",b.dataset.open),{active:true,cuenta:0,sessionId:crypto.randomUUID(),ownerUid:null,openedAt:Timestamp.now(),expiresAt:Timestamp.fromMillis(Date.now()+H*3600e3)}));
+  document.querySelectorAll("[data-cobrar]").forEach(b=>b.onclick=()=>cobrar(b.dataset.cobrar));
+}
+function cobrar(n){
+  $("#dlgBody").innerHTML=`<b>Cuenta mesa ${n}</b><p class="p" style="font-size:24px">${eur(tables[n].cuenta||0)}</p><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">Cobrado: cerrar mesa</button></div>`;
+  $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
+  $("#ok").onclick=async()=>{await updateDoc(doc(db,"tables",n),{active:false});$("#dlg").close()};
+}
+
+// ---- CARTA (solo admin)
+const EJ=[["Entrantes","Croquetas caseras","6 unidades",8.5,[]],["Entrantes","Ensalada de la casa","",9,[["Queso de cabra",1.5],["Nueces",1]]],["Principales","Hamburguesa","Ternera, pan de patata",12,[["Queso extra",1.5],["Huevo",1],["Bacon",1.5]]],["Principales","Arroz del día","Suplemento incluido",14,[]],["Postres","Tarta de queso","",5.5,[]],["Bebidas","Refresco","",2.8,[]]];
+function renderC(){
+  $("#c").innerHTML=`<div class="card"><b>Añadir plato</b><p><input id="nn" placeholder="Nombre"></p><p><input id="nc" placeholder="Categoría (Entrantes, Postres...)"></p><p><input id="np" type="number" step="0.01" placeholder="Precio €"></p><p><input id="ne" placeholder="Extras: queso:1.5, huevo:1"></p><button id="add">Guardar plato</button> ${menu.length?"":'<button class="s" id="seed">Cargar carta de ejemplo</button>'}</div>`+
+  menu.map(d=>`<div class="card row"><div><b>${esc(d.name)}</b> <span class="m">${esc(d.category||"")}</span><div class="m">${(d.extras||[]).map(e=>esc(e.name)+" +"+eur(e.price)).join(", ")}</div></div><div><span class="p">${eur(d.price)}</span> <button class="g" data-d="${d.id}">Borrar</button></div></div>`).join("");
+  $("#add").onclick=()=>{const ex=$("#ne").value.split(",").map(x=>x.split(":")).filter(x=>x[0].trim()&&x[1]).map(x=>({name:x[0].trim(),price:+x[1]}));if(!$("#nn").value||!$("#np").value)return;addDoc(collection(db,"menu"),{name:$("#nn").value,category:$("#nc").value||"Carta",price:+$("#np").value,extras:ex,active:true})};
+  if($("#seed"))$("#seed").onclick=()=>EJ.forEach(([c,n,d,p,e])=>addDoc(collection(db,"menu"),{category:c,name:n,desc:d,price:p,extras:e.map(([a,b])=>({name:a,price:b})),active:true}));
+  document.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>deleteDoc(doc(db,"menu",b.dataset.d)));
+}
+</script></body></html>
