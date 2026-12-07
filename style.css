@@ -21,3 +21,11 @@ label.ex{display:flex;gap:8px;align-items:center;padding:6px 0}label.ex input{wi
 nav{display:flex;gap:6px;padding:10px 12px;max-width:720px;margin:0 auto}nav button{flex:1}
 dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);max-width:420px;width:92%}
 .toast{position:fixed;top:70px;left:50%;transform:translateX(-50%);background:var(--acc);color:#fff;padding:10px 16px;border-radius:8px;z-index:20}
+.card.warn{background:#fbe9c4;color:#5c3b00;border-color:#e5a52a}.card.ok{background:var(--acc2);color:var(--acc);border-color:var(--acc);font-weight:600}
+.num{color:var(--acc);font-weight:800}.tag.nw{background:#d9322f;color:#fff;font-size:11px;padding:1px 7px}
+.ic{display:inline-block;font-size:14px;line-height:1;margin:4px 4px 0 0;padding:3px 5px;border-radius:99px;background:var(--acc2)}
+.ic-c{background:#d6ebfa}.ic-p{background:#ffe8c7}.ic-h{background:#ffd9d6}.ic-v{background:#d8f0dc}.ic-m{background:#eadfd3}
+details summary{cursor:pointer}
+.card.off{opacity:.45}.card.fit{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc2)}
+.tag.cap{background:transparent;border:1px solid var(--line);color:var(--mut)}.tag.bad{background:#fbd5d3;color:#8a1c17}
+.err{color:#b3261e;font-weight:600;font-size:14px;margin:6px 0}

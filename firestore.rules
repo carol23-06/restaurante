@@ -13,13 +13,31 @@ service cloud.firestore {
 
     match /staff/{uid} { allow read: if request.auth != null && request.auth.uid == uid; }
     match /menu/{id} { allow read: if true; allow write: if isAdmin(); }
+    // Precios del menú y capacidad de mesas: el personal las lee, solo el admin las edita
+    match /config/{id} { allow read: if isStaff(); allow write: if isAdmin(); }
 
     function ord() {
       return getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastOrderId));
     }
+    // Capacidad de cada mesa: la fija el admin en config/mesas ({cap: {"1": 4, ...}}).
+    // Si ese documento aún no existe: mesas 1-30 = 4, 31-45 = 2, 46-50 = 6.
+    function capOf(mesa) {
+      let p = /databases/$(database)/documents/config/mesas;
+      return exists(p)
+        ? (mesa in get(p).data.cap ? get(p).data.cap[mesa] : 0)
+        : (int(mesa) >= 1 && int(mesa) <= 30 ? 4 : (int(mesa) >= 31 && int(mesa) <= 45 ? 2 : (int(mesa) >= 46 && int(mesa) <= 50 ? 6 : 0)));
+    }
+    function comensalesOk(mesa) {
+      let c = request.resource.data.comensales;
+      return c is number && c >= 1 && c <= capOf(mesa);
+    }
     match /tables/{mesa} {
       allow read: if true;
-      allow write: if isSala();
+      // Sala y admin: no pueden poner más comensales que la capacidad de la mesa
+      allow create: if isSala() && comensalesOk(mesa);
+      allow update: if isSala()
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['comensales']) || comensalesOk(mesa));
+      allow delete: if isSala();
       // El primer móvil que escanea la mesa activa la reclama
       allow update: if request.auth != null
         && resource.data.active == true

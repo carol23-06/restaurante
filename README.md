@@ -26,6 +26,12 @@ Web que se abre al escanear el QR de una mesa. Carrito con extras, varios pedido
 
 Alternativa a la CLI: pega `firestore.rules` en Firestore > Reglas, y sube `docs/` a GitHub Pages (añade tu dominio en Authentication > Configuración > Dominios autorizados).
 
+## Carta y mesas
+- La carta (`carta-data.js`) es la transcrita del PDF de Sushiko: mismas pestañas, números de plato, descripciones, alérgenos e iconos. El admin la carga en **Staff > Carta > Cargar / Restaurar carta del PDF**.
+- **Capacidad de mesas** (pestaña *Mesas*, solo admin): 1-30 = 4 comensales, 31-45 = 2, 46-50 = 6. Sala la ve en cada mesa y puede escribir el tamaño del grupo para bloquear las mesas que no les caben. Las reglas de Firestore rechazan además cualquier intento de superar la capacidad.
+- **Bebidas obligatorias**: el cliente ve en vivo cuántas le faltan, contando el carrito. Si quita la bebida o cancela el pedido, el contador vuelve a subir. Solo cuenta lo enviado a cocina.
+- Tras actualizar, vuelve a publicar `firestore.rules` (se añaden `config/*` y el límite de comensales).
+
 ## Cómo funciona la seguridad
 - El QR solo lleva `?mesa=N`. No contiene ningún secreto.
 - Sala pulsa **Activar** en una mesa: se crea una sesión nueva con ID aleatorio y caducidad (`HORAS_SESION`).
