@@ -34,8 +34,9 @@ Alternativa a la CLI: pega `firestore.rules` en Firestore > Reglas, y sube `docs
 
 ## Cómo funciona la seguridad
 - El QR solo lleva `?mesa=N`. No contiene ningún secreto.
+- Al activar una mesa se genera un **código de 4 cifras** que solo ve el personal (colección `tablePins`). El cliente tiene que escribirlo para reclamar la mesa; las reglas de Firestore lo comprueban, así que no basta con conocer el enlace. Si el cliente cambia de móvil, sala pulsa **Código nuevo**.
 - Sala pulsa **Activar** en una mesa: se crea una sesión nueva con ID aleatorio y caducidad (`HORAS_SESION`).
-- El primer móvil que escanea reclama esa sesión (su usuario anónimo queda como dueño). Solo él puede enviar pedidos.
+- El móvil que escribe el código correcto reclama esa sesión (su usuario anónimo queda como dueño). Solo él puede enviar pedidos.
 - Al **Cobrar y cerrar**, la sesión muere. Un enlace del historial no sirve: mesa cerrada, o sesión nueva con otro dueño.
 - La cuenta de cada mesa es un **contador** (`cuenta`) que suma el total de cada pedido al enviarlo. Al cobrar, sala lee ese número; no se recalcula nada.
 - Cada rol ve solo lo suyo y las reglas lo hacen cumplir: `sala` mesas y cuentas, `cocina` pedidos, `admin` todo y la carta. Solo `admin` puede cambiar precios. Los clientes no tienen ninguna vía de edición.

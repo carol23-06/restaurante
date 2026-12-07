@@ -9,7 +9,7 @@ import {firebaseConfig as cfg,NOMBRE_RESTAURANTE as NOM} from "./firebase-config
 import {ALERGENOS,ICONOS,INFO,CAT_NOTAS} from "./carta-data.js";
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {getAuth,signInAnonymously} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import {getFirestore,doc,onSnapshot,updateDoc,collection,query,where,getDocs,writeBatch,increment,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {getFirestore,doc,onSnapshot,updateDoc,setDoc,collection,query,where,getDocs,writeBatch,increment,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 const $=s=>document.querySelector(s),eur=n=>n.toFixed(2).replace(".",",")+" €";
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const mesa=(new URLSearchParams(location.search).get("mesa")||"").replace(/\D/g,"");
@@ -24,12 +24,24 @@ onSnapshot(doc(db,"tables",mesa),async s=>{
   if(!t||!t.active||t.expiresAt.toMillis()<Date.now()){sid=null;return msg("Mesa cerrada","Pide al personal que active tu mesa y vuelve a escanear el QR.")}
   if(sid&&sid!==t.sessionId){cart=[];enviados=0}
   sid=t.sessionId;cuenta=t.cuenta||0;info=t;
-  if(!t.ownerUid){if(claiming)return;claiming=true;try{await updateDoc(s.ref,{ownerUid:uid})}catch(e){msg("No se pudo abrir la mesa","Recarga la página.")}claiming=false;return}
+  if(!t.ownerUid)return pedirCodigo();
   if(t.ownerUid!==uid)return msg("Mesa en uso desde otro móvil","Si es tu mesa, avisa al personal para que la reabra.");
   if(!menu){menu=(await getDocs(collection(db,"menu"))).docs.map(d=>({id:d.id,...d.data()})).filter(d=>d.active!==false).sort((a,b)=>(a.n??1e9)-(b.n??1e9))}
   watch();render();
 });
 function watch(){if(subSid===sid)return;unsub&&unsub();subSid=sid;myOrders=[];unsub=onSnapshot(query(collection(db,"orders"),where("uid","==",uid),where("sessionId","==",sid)),s=>{myOrders=s.docs.map(d=>d.data()).sort((a,b)=>(a.createdAt?.seconds||0)-(b.createdAt?.seconds||0));render()})}
+// La mesa se reclama con el código de 4 cifras que da el personal (así nadie que conozca el enlace puede adelantarse al comensal)
+let pinShown=false;
+function pedirCodigo(){
+  if(pinShown&&$("#pin"))return;pinShown=true;$("#bar").hidden=true;
+  $("#app").innerHTML=`<div class="msg"><b>Introduce el código de tu mesa</b>Te lo da el personal del restaurante.<div style="max-width:220px;margin:16px auto"><input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" placeholder="0000" style="text-align:center;font-size:28px;letter-spacing:8px"><div class="err" id="pinE" role="alert"></div><button id="pinOk" style="width:100%;margin-top:8px">Entrar</button></div></div>`;
+  const go=async()=>{const v=$("#pin").value.replace(/\D/g,"");if(v.length!==4){$("#pinE").textContent="Son 4 cifras.";return}
+    if(claiming)return;claiming=true;$("#pinOk").disabled=true;$("#pinE").textContent="";
+    try{await setDoc(doc(db,"tables",mesa,"claims",uid),{pin:v,sessionId:sid});await updateDoc(doc(db,"tables",mesa),{ownerUid:uid});pinShown=false}
+    catch(e){if($("#pin")){$("#pinE").textContent="Código incorrecto. Pídeselo al personal.";$("#pinOk").disabled=false;$("#pin").select()}}
+    claiming=false};
+  $("#pinOk").onclick=go;$("#pin").onkeydown=e=>{if(e.key==="Enter")go()};$("#pin").focus();
+}
 const sv={listo:["Listo",""],nuevo:["En cocina","n"],preparando:["En cocina","n"]};
 const sum=i=>(i.price+i.extras.reduce((a,e)=>a+e.price,0))*i.qty;
 const base=()=>info.comensales?`<div class="row" style="margin-top:8px"><span>Menú ${esc(TL[info.turno]||info.turno||"")}: ${info.comensales} × ${eur(info.precioMenu||0)}</span><b>${eur(info.comensales*(info.precioMenu||0))}</b></div>`:"";
@@ -53,23 +65,39 @@ function banner(){const p=pend();if(!p)return"";const f=falta(),c=p-f;
 const icons=d=>(d.icons||[]).map(c=>ICONOS[c]?`<span class="ic ic-${c}" title="${ICONOS[c][1]}" aria-label="${ICONOS[c][1]}">${ICONOS[c][0]}</span>`:"").join("");
 let tab=null,infoOpen=false;
 function infoCard(){return `<details class="card" id="inf" ${infoOpen?"open":""}><summary><b>Información del menú, iconos y alérgenos</b></summary><ul class="m" style="padding-left:18px">${INFO.map(t=>`<li>${esc(t)}</li>`).join("")}</ul><p class="m"><b>Iconos:</b> ${Object.values(ICONOS).map(i=>i[0]+" "+i[1]).join(" · ")}</p><p class="m"><b>Alérgenos:</b> ${Object.entries(ALERGENOS).map(([k,v])=>`${v} (${k})`).join(" · ")}</p></details>`}
+const foto=d=>d.foto?`<img class="ph" src="${esc(d.foto)}" alt="${esc(d.name)}" loading="lazy" data-z="${d.id}">`:"";
 function dish(d){const pr=d.price>0?((d.category||"").startsWith("Special")?"+":"")+eur(d.price):"Incluido";
-  return `<div class="card row"><div><b>${d.num?`<span class="num">${esc(d.num)}</span> `:""}${esc(d.name)}</b> ${d.nuevo?'<span class="tag nw">NEW</span>':""}<div class="m">${esc(d.desc||"")}${d.alerg?` <b>(${esc(d.alerg)})</b>`:""}</div><div>${icons(d)}</div></div><div><div class="p">${pr}</div><button class="s" data-id="${d.id}">Añadir</button></div></div>`}
+  return `<div class="card row"><div class="dh">${foto(d)}<div><b>${d.num?`<span class="num">${esc(d.num)}</span> `:""}${esc(d.name)}</b> ${d.nuevo?'<span class="tag nw">NEW</span>':""}<div class="m">${esc(d.desc||"")}${d.alerg?` <b>(${esc(d.alerg)})</b>`:""}</div><div>${icons(d)}</div></div></div><div><div class="p">${pr}</div><button class="s" data-id="${d.id}">Añadir</button></div></div>`}
 function render(){
-  // pestañas en el mismo orden que la carta en PDF (el menú ya viene ordenado por n)
+  // Toda la carta en una sola lista, con un título por sección. Las pestañas de arriba son solo un índice.
   const cats=[...new Set(menu.map(d=>d.category||"Carta"))];
   if(!cats.includes(tab))tab=cats[0];
-  const items=menu.filter(d=>(d.category||"Carta")===tab);let h="",last=null;
-  items.forEach(d=>{const sb=d.sub||"";if(sb!==last){if(sb)h+=`<h2>${esc(sb)}</h2>`;last=sb}h+=dish(d)});
-  $("#app").innerHTML=infoCard()+`<div id="bnr">${banner()}</div>`+(menu.length?`<div class="tabs">`+cats.map(c=>`<button class="${c===tab?"":"s"}" data-t="${esc(c)}">${esc(c)}</button>`).join("")+`</div>`+(CAT_NOTAS[tab]?`<div class="card m">${esc(CAT_NOTAS[tab])}</div>`:"")+h:'<div class="msg"><b>Carta vacía</b>El personal aún no ha cargado platos.</div>');
-  // acct() va tras el banner; se inserta arriba para que la cuenta siga siendo lo primero
+  let h="";
+  cats.forEach((c,ci)=>{
+    h+=`<h2 class="sec" id="sec-${ci}" data-c="${esc(c)}">${esc(c)}</h2>`+(CAT_NOTAS[c]?`<div class="card m">${esc(CAT_NOTAS[c])}</div>`:"");
+    let last=null;
+    menu.filter(d=>(d.category||"Carta")===c).forEach(d=>{const sb=d.sub||"";if(sb!==last){if(sb)h+=`<h3 class="sub">${esc(sb)}</h3>`;last=sb}h+=dish(d)});
+  });
+  $("#app").innerHTML=infoCard()+`<div id="bnr">${banner()}</div>`+(menu.length?`<div class="tabs" id="idx">`+cats.map((c,ci)=>`<button class="${c===tab?"":"s"}" data-t="${ci}">${esc(c)}</button>`).join("")+`</div>`+h:'<div class="msg"><b>Carta vacía</b>El personal aún no ha cargado platos.</div>');
   const ac=acct();if(ac)$("#app").insertAdjacentHTML("afterbegin",ac);
-  document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render();scrollTo(0,0)});
+  document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{const t=document.getElementById("sec-"+b.dataset.t);if(t)t.scrollIntoView({behavior:"smooth",block:"start"})});
   document.querySelectorAll("[data-id]").forEach(b=>b.onclick=()=>pick(menu.find(d=>d.id===b.dataset.id)));
+  document.querySelectorAll("[data-z]").forEach(i=>i.onclick=()=>{const d=menu.find(x=>x.id===i.dataset.z);if(!d)return;
+    $("#dlgBody").innerHTML=`<img src="${esc(d.foto)}" alt="${esc(d.name)}" style="width:100%;border-radius:10px"><p><b>${esc(d.name)}</b></p><p class="m">${esc(d.desc||"")}</p><button class="g" id="c" style="width:100%">Cerrar</button>`;
+    $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close()});
   if($("#acc"))$("#acc").ontoggle=e=>acctOpen=e.target.open;
   if($("#inf"))$("#inf").ontoggle=e=>infoOpen=e.target.open;
-  bar();
+  bar();spy();
 }
+// Resalta en el índice la sección que se está viendo y lo desplaza para que se vea el botón activo
+let raf=0;
+function spy(){raf=0;const secs=[...document.querySelectorAll("h2.sec")];if(!secs.length)return;
+  let cur=0;secs.forEach((x,i)=>{if(x.getBoundingClientRect().top<=150)cur=i});
+  if(innerHeight+scrollY>=document.documentElement.scrollHeight-4)cur=secs.length-1;
+  const btns=document.querySelectorAll("[data-t]"),nuevo=secs[cur].dataset.c;
+  btns.forEach((b,i)=>b.className=i===cur?"":"s");
+  if(nuevo!==tab){tab=nuevo;const b=btns[cur],bx=$("#idx");if(b&&bx)bx.scrollTo({left:b.offsetLeft-bx.clientWidth/2+b.clientWidth/2,behavior:"smooth"})}}
+addEventListener("scroll",()=>{if(!raf)raf=requestAnimationFrame(spy)},{passive:true});
 function pick(d){
   const ex=d.extras||[];if(!ex.length)return add(d,[]);
   $("#dlgBody").innerHTML=`<b>${esc(d.name)}</b><p class="m">Extras opcionales</p>`+ex.map((e,i)=>`<label class="ex"><input type="checkbox" value="${i}"> ${esc(e.name)} <span class="m">+${eur(e.price)}</span></label>`).join("")+`<div class="row" style="margin-top:12px"><button class="g" id="c">Cancelar</button><button id="ok">Añadir</button></div>`;

@@ -38,13 +38,15 @@ service cloud.firestore {
       allow update: if isSala()
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['comensales']) || comensalesOk(mesa));
       allow delete: if isSala();
-      // El primer móvil que escanea la mesa activa la reclama
+      // Solo reclama la mesa quien haya escrito el código que sala le dio (ver claims y tablePins)
       allow update: if request.auth != null
         && resource.data.active == true
         && resource.data.ownerUid == null
         && request.time < resource.data.expiresAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid'])
-        && request.resource.data.ownerUid == request.auth.uid;
+        && request.resource.data.ownerUid == request.auth.uid
+        && get(/databases/$(database)/documents/tables/$(mesa)/claims/$(request.auth.uid)).data.sessionId == resource.data.sessionId
+        && get(/databases/$(database)/documents/tables/$(mesa)/claims/$(request.auth.uid)).data.pin == get(/databases/$(database)/documents/tablePins/$(mesa)).data.pin;
       // Contador de la cuenta: solo suma el total del pedido enviado en el mismo lote
       allow update: if request.auth != null
         && resource.data.active == true
@@ -56,6 +58,18 @@ service cloud.firestore {
         && ord().data.sessionId == resource.data.sessionId
         && ord().data.uid == request.auth.uid
         && request.resource.data.cuenta == resource.data.cuenta + ord().data.total;
+    }
+
+    // Código secreto de cada mesa: solo lo lee el personal. El cliente no puede leerlo,
+    // solo "demostrar" que lo conoce creando su claim; las reglas lo comparan con el verdadero.
+    match /tablePins/{mesa} { allow read, write: if isSala(); }
+    match /tables/{mesa}/claims/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isSala());
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['pin', 'sessionId'])
+        && request.resource.data.pin is string
+        && request.resource.data.pin == get(/databases/$(database)/documents/tablePins/$(mesa)).data.pin
+        && request.resource.data.sessionId == get(/databases/$(database)/documents/tablePins/$(mesa)).data.sessionId;
     }
 
     match /orders/{id} {
