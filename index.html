@@ -1,0 +1,80 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carta</title><link rel="stylesheet" href="style.css"><style>.tabs{display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px;position:sticky;top:57px;background:var(--bg);z-index:4}.tabs button{white-space:nowrap}</style></head><body>
+<header><span id="nom"></span><small id="mesaLbl"></small></header>
+<main id="app"><div class="msg">Cargando…</div></main>
+<div class="bar" id="bar" hidden><div><div class="m" id="cnt"></div><b id="tot"></b></div><button id="send">Enviar pedido</button></div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<script type="module">
+import {firebaseConfig as cfg,NOMBRE_RESTAURANTE as NOM} from "./firebase-config.js";
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import {getAuth,signInAnonymously} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import {getFirestore,doc,onSnapshot,updateDoc,collection,query,where,getDocs,writeBatch,increment,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+const $=s=>document.querySelector(s),eur=n=>n.toFixed(2).replace(".",",")+" €";
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const mesa=(new URLSearchParams(location.search).get("mesa")||"").replace(/\D/g,"");
+$("#nom").textContent=NOM;$("#mesaLbl").textContent=mesa?"Mesa "+mesa:"";
+const msg=(t,s)=>{$("#app").innerHTML=`<div class="msg"><b>${t}</b>${s}</div>`;$("#bar").hidden=true};
+if(!mesa){msg("Falta la mesa","Escanea el QR de tu mesa.")}else{
+const app=initializeApp(cfg),auth=getAuth(app),db=getFirestore(app);
+const uid=(await signInAnonymously(auth)).user.uid;
+let menu=null,cart=[],enviados=0,sid=null,claiming=false,cuenta=0,myOrders=[],unsub=null,subSid=null,acctOpen=false,info={};
+onSnapshot(doc(db,"tables",mesa),async s=>{
+  const t=s.data();
+  if(!t||!t.active||t.expiresAt.toMillis()<Date.now()){sid=null;return msg("Mesa cerrada","Pide al personal que active tu mesa y vuelve a escanear el QR.")}
+  if(sid&&sid!==t.sessionId){cart=[];enviados=0}
+  sid=t.sessionId;cuenta=t.cuenta||0;info=t;
+  if(!t.ownerUid){if(claiming)return;claiming=true;try{await updateDoc(s.ref,{ownerUid:uid})}catch(e){msg("No se pudo abrir la mesa","Recarga la página.")}claiming=false;return}
+  if(t.ownerUid!==uid)return msg("Mesa en uso desde otro móvil","Si es tu mesa, avisa al personal para que la reabra.");
+  if(!menu){menu=(await getDocs(collection(db,"menu"))).docs.map(d=>({id:d.id,...d.data()})).filter(d=>d.active!==false).sort((a,b)=>(a.n??1e9)-(b.n??1e9))}
+  watch();render();
+});
+function watch(){if(subSid===sid)return;unsub&&unsub();subSid=sid;myOrders=[];unsub=onSnapshot(query(collection(db,"orders"),where("uid","==",uid),where("sessionId","==",sid)),s=>{myOrders=s.docs.map(d=>d.data()).sort((a,b)=>(a.createdAt?.seconds||0)-(b.createdAt?.seconds||0));render()})}
+const sv={listo:["Listo",""],nuevo:["En cocina","n"],preparando:["En cocina","n"]};
+const sum=i=>(i.price+i.extras.reduce((a,e)=>a+e.price,0))*i.qty;
+const base=()=>info.comensales?`<div class="row" style="margin-top:8px"><span>Menú ${esc(TL[info.turno]||info.turno||"")}: ${info.comensales} × ${eur(info.precioMenu||0)}</span><b>${eur(info.comensales*(info.precioMenu||0))}</b></div>`:"";
+function acct(){
+  if(!cuenta&&!myOrders.length)return"";
+  return `<details class="card" id="acc" ${acctOpen?"open":""}><summary><b>Tu cuenta: ${eur(cuenta)}</b> <span class="m">– ${myOrders.length} pedido${myOrders.length==1?"":"s"}</span></summary>`+base()+
+  myOrders.map(o=>{const [l,c]=sv[o.status]||sv.nuevo;return `<div style="padding-top:8px;margin-top:8px;border-top:1px solid var(--line)"><div class="row"><span class="m">${o.createdAt?new Date(o.createdAt.seconds*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):""} <span class="tag ${c}">${l}</span></span><b>${o.total?"+"+eur(o.total):"Incluido"}</b></div>`+
+  o.items.map(i=>`<div>${i.qty}× ${esc(i.name)}${i.extras.length?`<span class="m"> + ${i.extras.map(e=>esc(e.name)).join(", ")}</span>`:""} <span class="m">${sum(i)?"+"+eur(sum(i)):""}</span></div>`).join("")+"</div>"}).join("")+
+  `<p class="m">Se paga en caja.</p></details>`}
+const ORDEN=["Nigiri","Temaki","Entrantes","Fritos","Uramaki","Hosomaki","Ura roll","Tartar y gunkan","Sushi mixto","Dim sum y ramen","Guabao y donburi","Poke","Fideos y arroces","Teppanyaki y wok","Special sushi (+1 €)","Special cooked (+1 €)","Postres","Bebidas","Cervezas","Café y licores","Vinos y cavas"];const BEB=["Bebidas","Cervezas","Vinos y cavas"],TL={diario:"mediodía",especial:"noche/finde/festivo"};
+const bebHechas=()=>myOrders.flatMap(o=>o.items).filter(i=>BEB.includes(i.cat)).reduce((a,i)=>a+i.qty,0);
+const pend=()=>Math.max(0,(info.comensales||0)-bebHechas());
+const falta=()=>Math.max(0,pend()-cart.filter(l=>BEB.includes(l.cat)).reduce((a,l)=>a+l.qty,0));
+const banner=()=>pend()?`<div class="card m">Es obligatorio pedir al menos 1 bebida por persona: te faltan ${pend()}.</div>`:"";let tab=null;
+function render(){
+  const cats=[...new Set(menu.map(d=>d.category||"Carta"))].sort((a,b)=>{const x=ORDEN.indexOf(a),y=ORDEN.indexOf(b);return (x<0?99:x)-(y<0?99:y)||a.localeCompare(b)});
+  if(!cats.includes(tab))tab=cats[0];
+  $("#app").innerHTML=acct()+banner()+(menu.length?`<div class="tabs">`+cats.map(c=>`<button class="${c===tab?"":"s"}" data-t="${esc(c)}">${esc(c)}</button>`).join("")+`</div>`+
+  menu.filter(d=>(d.category||"Carta")===tab).map(d=>`<div class="card row"><div><b>${esc(d.name)}</b><div class="m">${esc(d.desc||"")}</div></div><div><div class="p">${d.price>0?"+"+eur(d.price):"Incluido"}</div><button class="s" data-id="${d.id}">Añadir</button></div></div>`).join(""):'<div class="msg"><b>Carta vacía</b>El personal aún no ha cargado platos.</div>');
+  document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{tab=b.dataset.t;render()});
+  document.querySelectorAll("[data-id]").forEach(b=>b.onclick=()=>pick(menu.find(d=>d.id===b.dataset.id)));
+  if($("#acc"))$("#acc").ontoggle=e=>acctOpen=e.target.open;
+  bar();
+}
+function pick(d){
+  const ex=d.extras||[];if(!ex.length)return add(d,[]);
+  $("#dlgBody").innerHTML=`<b>${esc(d.name)}</b><p class="m">Extras opcionales</p>`+ex.map((e,i)=>`<label class="ex"><input type="checkbox" value="${i}"> ${esc(e.name)} <span class="m">+${eur(e.price)}</span></label>`).join("")+`<div class="row" style="margin-top:12px"><button class="g" id="c">Cancelar</button><button id="ok">Añadir</button></div>`;
+  $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
+  $("#ok").onclick=()=>{add(d,[...document.querySelectorAll("#dlgBody input:checked")].map(i=>ex[i.value]));$("#dlg").close()};
+}
+function add(d,ex){const k=d.id+"|"+ex.map(e=>e.name).join(","),l=cart.find(x=>x.k===k);l?l.qty++:cart.push({k,id:d.id,name:d.name,cat:d.category,price:d.price,extras:ex,qty:1});bar()}
+const line=l=>(l.price+l.extras.reduce((a,e)=>a+e.price,0))*l.qty,total=()=>cart.reduce((a,l)=>a+line(l),0);
+function bar(){const n=cart.reduce((a,l)=>a+l.qty,0);$("#bar").hidden=!n;$("#cnt").textContent=n+" plato"+(n>1?"s":"")+" en el carrito"+(falta()?" – faltan "+falta()+" bebida"+(falta()>1?"s":""):"");$("#tot").textContent="Suplementos: "+eur(total())}
+$("#send").onclick=()=>{
+  if(falta()){toast(`Es obligatorio pedir al menos 1 bebida por persona: faltan ${falta()}.`);return}
+  $("#dlgBody").innerHTML="<b>Tu pedido</b>"+cart.map((l,i)=>`<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><div>${l.qty}× ${esc(l.name)}<div class="m">${l.extras.map(e=>"+ "+esc(e.name)).join(", ")}</div></div><div><span class="p">${line(l)?"+"+eur(line(l)):"Incluido"}</span> <button class="g" data-r="${i}">Quitar</button></div></div>`).join("")+`<p class="p">Suplementos a pagar: ${eur(total())}</p><p class="m">Una vez enviado no se puede modificar. Se paga en caja.</p><div class="row"><button class="g" id="c">Seguir pidiendo</button><button id="ok">Enviar a cocina</button></div>`;
+  $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
+  document.querySelectorAll("[data-r]").forEach(b=>b.onclick=()=>{cart.splice(+b.dataset.r,1);bar();cart.length?$("#send").click():$("#dlg").close()});
+  $("#ok").onclick=async()=>{$("#ok").disabled=true;try{
+    const ref=doc(collection(db,"orders")),b=writeBatch(db),tt=total();
+    b.set(ref,{mesa,sessionId:sid,uid,status:"nuevo",total:tt,createdAt:serverTimestamp(),items:cart.map(l=>({name:l.name,qty:l.qty,cat:l.cat||"",price:l.price,extras:l.extras}))});
+    b.update(doc(db,"tables",mesa),{cuenta:increment(tt),lastOrderId:ref.id});
+    await b.commit();
+    cart=[];enviados++;$("#dlg").close();render();toast("Pedido enviado a cocina")
+  }catch(e){$("#ok").disabled=false;toast("No se pudo enviar. La mesa puede haberse cerrado.")}};
+};
+function toast(t){const e=document.createElement("div");e.className="toast";e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),3000)}
+}
+</script></body></html>
