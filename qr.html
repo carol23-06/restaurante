@@ -1,9 +1,0 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QR de mesas</title><link rel="stylesheet" href="style.css">
-<style>.qr{display:inline-block;text-align:center;margin:10px;padding:12px;background:#fff;color:#000;border:1px solid #ccc;border-radius:8px}.qr b{display:block;margin-top:6px}@media print{header,.no{display:none}}</style></head><body>
-<header>QR de mesas</header><main><div class="card no"><p>Dirección de tu web</p><input id="u" placeholder="https://tu-proyecto.web.app"><p>Número de mesas</p><input id="n" type="number" value="10" min="1" max="99"><p><button id="g">Generar</button> <button class="s" onclick="print()">Imprimir</button></p></div><div id="o"></div></main>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script>
-document.getElementById("u").value=location.protocol.startsWith("http")?location.href.replace(/qr\.html.*$/,"").replace(/\/$/,""):"";
-document.getElementById("g").onclick=()=>{const o=document.getElementById("o");o.innerHTML="";const u=document.getElementById("u").value.replace(/\/$/,"");
-for(let i=1;i<=+document.getElementById("n").value;i++){const d=document.createElement("div");d.className="qr";o.append(d);new QRCode(d,{text:u+"/index.html?mesa="+i,width:180,height:180});d.insertAdjacentHTML("beforeend","<b>Mesa "+i+"</b>")}};
-</script></body></html>
