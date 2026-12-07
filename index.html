@@ -31,8 +31,18 @@ onSnapshot(doc(db,"tables",mesa),async s=>{
   watch();render();
 });
 const SN={mediodia:"mediodía",noche:"noche"};
+// Últimos pedidos: la mesa guarda la hora límite al activarse (pedidosHasta). Las reglas de Firestore la comprueban también.
+const limite=()=>info.pedidosHasta?info.pedidosHasta.toMillis():(info.finAt?info.finAt.toMillis()-30*60000:Infinity);
+const sinPedidos=()=>Date.now()>=limite();
+const hm=ms=>new Date(ms).toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+let lastSP=false;
 function cerrada(){sid=null;cart=[];info={};unsub&&unsub();unsub=null;subSid=null;myOrders=[];if($("#dlg").open)$("#dlg").close();msg("Mesa cerrada","Gracias por tu visita. Para volver a pedir, pide al personal que active tu mesa y vuelve a escanear el QR.")}
-setInterval(()=>{if(sid&&info.expiresAt&&info.expiresAt.toMillis()<Date.now())cerrada()},15000);
+setInterval(()=>{if(!sid||!info.expiresAt)return;
+  if(info.expiresAt.toMillis()<Date.now()){
+    // Cierre automático: el móvil dueño de la mesa intenta marcarla como cerrada (las reglas solo lo permiten pasada la caducidad)
+    if(info.ownerUid===uid)updateDoc(doc(db,"tables",mesa),{active:false,closedAt:serverTimestamp(),cierre:"auto"}).catch(()=>{});
+    return cerrada()}
+  if(menu&&sinPedidos()!==lastSP){if($("#dlg").open)$("#dlg").close();render()}},15000);
 function watch(){if(subSid===sid)return;unsub&&unsub();subSid=sid;myOrders=[];unsub=onSnapshot(query(collection(db,"orders"),where("uid","==",uid),where("sessionId","==",sid)),s=>{myOrders=s.docs.map(d=>d.data()).sort((a,b)=>(a.createdAt?.seconds||0)-(b.createdAt?.seconds||0));if(sid)render()})}
 // La mesa se reclama con el código de 4 cifras que da el personal (así nadie que conozca el enlace puede adelantarse al comensal)
 let pinShown=false;
@@ -63,7 +73,8 @@ const bebHechas=()=>myOrders.flatMap(o=>o.items).filter(isBeb).reduce((a,i)=>a+i
 const enCarrito=()=>cart.filter(isBeb).reduce((a,l)=>a+l.qty,0);
 const pend=()=>Math.max(0,(info.comensales||0)-bebHechas());       // sin contar el carrito
 const falta=()=>Math.max(0,pend()-enCarrito());                     // contando lo que hay en el carrito (se recalcula solo al quitar o cancelar)
-function banner(){const p=pend();if(!p)return"";const f=falta(),c=p-f;
+function banner(){if(sinPedidos())return`<div class="card warn"><b>Cocina cerrada:</b> ya no se admiten más pedidos (últimos pedidos a las ${hm(limite())}). Tu cuenta sigue disponible y se paga en caja.</div>`;
+  const p=pend();if(!p)return"";const f=falta(),c=p-f;
   return f?`<div class="card warn">Es obligatorio pedir al menos 1 bebida por persona: te ${f==1?"falta":"faltan"} <b>${f}</b>${c?` (ya llevas ${c} en el carrito sin enviar)`:""}.</div>`
   :`<div class="card ok">Bebidas obligatorias cubiertas con lo que llevas en el carrito. Envía el pedido para confirmarlas.</div>`}
 const icons=d=>(d.icons||[]).map(c=>ICONOS[c]?`<span class="ic ic-${c}" title="${ICONOS[c][1]}" aria-label="${ICONOS[c][1]}">${ICONOS[c][0]}</span>`:"").join("");
@@ -73,8 +84,9 @@ const vis=()=>menu.filter(d=>!d.servicio||!info.servicio||d.servicio===info.serv
 function infoCard(){return `<details class="card" id="inf" ${infoOpen?"open":""}><summary><b>Información del menú, iconos y alérgenos</b></summary><ul class="m" style="padding-left:18px">${INFO.map(t=>`<li>${esc(t)}</li>`).join("")}</ul><p class="m"><b>Iconos:</b> ${Object.values(ICONOS).map(i=>i[0]+" "+i[1]).join(" · ")}</p><p class="m"><b>Alérgenos:</b> ${Object.entries(ALERGENOS).map(([k,v])=>`${v} (${k})`).join(" · ")}</p></details>`}
 const foto=d=>d.foto?`<img class="ph" src="${esc(d.foto)}" alt="${esc(d.name)}" loading="lazy" data-z="${d.id}">`:"";
 function dish(d){const pr=d.price>0?((d.category||"").startsWith("Special")?"+":"")+eur(d.price):"Incluido";
-  return `<div class="card row"><div class="dh">${foto(d)}<div><b>${d.num?`<span class="num">${esc(d.num)}</span> `:""}${esc(d.name)}</b> ${d.nuevo?'<span class="tag nw">NEW</span>':""}<div class="m">${esc(d.desc||"")}${d.alerg?` <b>(${esc(d.alerg)})</b>`:""}</div><div>${icons(d)}</div></div></div><div><div class="p">${pr}</div><button class="s" data-id="${d.id}">Añadir</button></div></div>`}
+  return `<div class="card row"><div class="dh">${foto(d)}<div><b>${d.num?`<span class="num">${esc(d.num)}</span> `:""}${esc(d.name)}</b> ${d.nuevo?'<span class="tag nw">NEW</span>':""}<div class="m">${esc(d.desc||"")}${d.alerg?` <b>(${esc(d.alerg)})</b>`:""}</div><div>${icons(d)}</div></div></div><div><div class="p">${pr}</div>${sinPedidos()?'':`<button class="s" data-id="${d.id}">Añadir</button>`}</div></div>`}
 function render(){
+  lastSP=sinPedidos();
   // Toda la carta en una sola lista, con un título por sección. Las pestañas de arriba son solo un índice.
   const cats=[...new Set(vis().map(d=>d.category||"Carta"))];
   if(!cats.includes(tab))tab=cats[0];
@@ -110,22 +122,23 @@ function pick(d){
   $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
   $("#ok").onclick=()=>{add(d,[...document.querySelectorAll("#dlgBody input:checked")].map(i=>ex[i.value]));$("#dlg").close()};
 }
-function add(d,ex){const k=d.id+"|"+ex.map(e=>e.name).join(","),l=cart.find(x=>x.k===k),nm=(d.num?d.num+" ":"")+d.name;l?l.qty++:cart.push({k,id:d.id,name:nm,cat:d.category,beb:isBeb({beb:d.beb,cat:d.category}),price:d.price,extras:ex,qty:1});bar();toast("Añadido: "+nm)}
+function add(d,ex){if(sinPedidos()){render();return toast("Ya no se admiten más pedidos.")}const k=d.id+"|"+ex.map(e=>e.name).join(","),l=cart.find(x=>x.k===k),nm=(d.num?d.num+" ":"")+d.name;l?l.qty++:cart.push({k,id:d.id,name:nm,cat:d.category,beb:isBeb({beb:d.beb,cat:d.category}),price:d.price,extras:ex,qty:1});bar();toast("Añadido: "+nm)}
 const line=l=>(l.price+l.extras.reduce((a,e)=>a+e.price,0))*l.qty,total=()=>cart.reduce((a,l)=>a+line(l),0);
-function bar(){if($("#bnr"))$("#bnr").innerHTML=banner();const n=cart.reduce((a,l)=>a+l.qty,0);$("#bar").hidden=!n;$("#cnt").textContent=n+" plato"+(n>1?"s":"")+" en el carrito"+(falta()?" – faltan "+falta()+" bebida"+(falta()>1?"s":""):"");$("#tot").textContent="Extras y bebidas: "+eur(total())}
+function bar(){if($("#bnr"))$("#bnr").innerHTML=banner();const n=cart.reduce((a,l)=>a+l.qty,0);$("#bar").hidden=!n||sinPedidos();$("#cnt").textContent=n+" plato"+(n>1?"s":"")+" en el carrito"+(falta()?" – faltan "+falta()+" bebida"+(falta()>1?"s":""):"");$("#tot").textContent="Extras y bebidas: "+eur(total())}
 $("#send").onclick=()=>{
+  if(sinPedidos()){cart=[];bar();render();toast("Ya no se admiten más pedidos.");return}
   if(falta()){toast(`Es obligatorio pedir al menos 1 bebida por persona: faltan ${falta()}.`);return}
   $("#dlgBody").innerHTML="<b>Tu pedido</b>"+cart.map((l,i)=>`<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><div>${l.qty}× ${esc(l.name)}<div class="m">${l.extras.map(e=>"+ "+esc(e.name)).join(", ")}</div></div><div><span class="p">${line(l)?"+"+eur(line(l)):"Incluido"}</span> <button class="g" data-r="${i}">Quitar</button></div></div>`).join("")+`<p class="p">Extras y bebidas a pagar: ${eur(total())}</p><p class="m">Una vez enviado no se puede modificar. Se paga en caja.</p><div class="row"><button class="g" id="c">Seguir pidiendo</button><button id="ok">Enviar a cocina</button></div><p><button class="g" id="cx" style="width:100%">Cancelar pedido (vaciar carrito)</button></p>`;
   $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
   $("#cx").onclick=()=>{cart=[];$("#dlg").close();bar();toast("Pedido cancelado")};
   document.querySelectorAll("[data-r]").forEach(b=>b.onclick=()=>{cart.splice(+b.dataset.r,1);bar();cart.length?$("#send").click():$("#dlg").close()});
-  $("#ok").onclick=async()=>{$("#ok").disabled=true;try{
+  $("#ok").onclick=async()=>{if(sinPedidos()){$("#dlg").close();cart=[];render();toast("Ya no se admiten más pedidos.");return}$("#ok").disabled=true;try{
     const ref=doc(collection(db,"orders")),b=writeBatch(db),tt=total();
     b.set(ref,{mesa,sessionId:sid,uid,status:"nuevo",total:tt,createdAt:serverTimestamp(),items:cart.map(l=>({name:l.name,qty:l.qty,cat:l.cat||"",beb:!!l.beb,price:l.price,extras:l.extras}))});
     b.update(doc(db,"tables",mesa),{cuenta:increment(tt),lastOrderId:ref.id});
     await b.commit();
     cart=[];enviados++;$("#dlg").close();render();toast("Pedido enviado a cocina")
-  }catch(e){$("#ok").disabled=false;toast("No se pudo enviar. La mesa puede haberse cerrado.")}};
+  }catch(e){$("#ok").disabled=false;toast(sinPedidos()?"Ya no se admiten más pedidos.":"No se pudo enviar. La mesa puede haberse cerrado.")}};
 };
 function toast(t){const e=document.createElement("div");e.className="toast";e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),3000)}
 }

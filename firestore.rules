@@ -31,6 +31,12 @@ service cloud.firestore {
       let c = request.resource.data.comensales;
       return c is number && c >= 1 && c <= capOf(mesa);
     }
+    // Hora límite para pedir: la guarda la mesa al activarse (cierre del servicio menos los minutos de "últimos pedidos").
+    // Mesas antiguas sin ese campo: 30 min antes de finAt, o expiresAt si tampoco hay finAt.
+    function limitePedidos(t) {
+      return 'pedidosHasta' in t ? t.pedidosHasta
+        : ('finAt' in t ? t.finAt - duration.value(30, 'm') : t.expiresAt);
+    }
     match /tables/{mesa} {
       allow read: if true;
       // Sala y admin: no pueden poner más comensales que la capacidad de la mesa
@@ -47,10 +53,18 @@ service cloud.firestore {
         && request.resource.data.ownerUid == request.auth.uid
         && get(/databases/$(database)/documents/tables/$(mesa)/claims/$(request.auth.uid)).data.sessionId == resource.data.sessionId
         && get(/databases/$(database)/documents/tables/$(mesa)/claims/$(request.auth.uid)).data.pin == get(/databases/$(database)/documents/tablePins/$(mesa)).data.pin;
+      // Cierre automático: cocina o el dueño de la mesa pueden cerrarla solo cuando ya ha caducado (sin tocar nada más)
+      allow update: if request.auth != null
+        && (isKitchen() || resource.data.ownerUid == request.auth.uid)
+        && resource.data.active == true
+        && request.time >= resource.data.expiresAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'closedAt', 'cierre'])
+        && request.resource.data.active == false;
       // Contador de la cuenta: solo suma el total del pedido enviado en el mismo lote
       allow update: if request.auth != null
         && resource.data.active == true
         && request.time < resource.data.expiresAt
+        && request.time < limitePedidos(resource.data)
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cuenta', 'lastOrderId'])
         && !exists(/databases/$(database)/documents/orders/$(request.resource.data.lastOrderId))
@@ -83,6 +97,7 @@ service cloud.firestore {
       let t = get(/databases/$(database)/documents/tables/$(r.mesa)).data;
       return t.active == true
         && request.time < t.expiresAt
+        && request.time < limitePedidos(t)
         && t.ownerUid == request.auth.uid
         && t.sessionId == r.sessionId
         && r.uid == request.auth.uid

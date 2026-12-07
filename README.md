@@ -39,7 +39,10 @@ Alternativa a la CLI: pega `firestore.rules` en Firestore > Reglas, y sube `docs
 - **Solo se activan mesas dentro de un servicio.** Fuera de horario, los botones aparecen como *Cerrado*. Para probar fuera de horario, cambia temporalmente los horarios.
 - **Cierre automático**: cada mesa caduca a la hora de cierre del servicio más el *margen de cierre* (0 a 30 min, por defecto 30), y nunca después de `HORAS_SESION`. Desde esa hora los clientes ya no pueden pedir (lo comprueban las reglas de Firestore). Sin Cloud Functions, quien marca la mesa como cerrada es cualquier panel de sala o admin que esté abierto (revisa cada 20 s).
 - **Al cerrar una mesa** (cobrada o cierre automático) los pedidos que seguían pendientes pasan a *cancelado* y desaparecen de cocina; el código de la mesa se borra y el cliente ve *Mesa cerrada*. La cocina descarta además por sí sola los pedidos de mesas cerradas. Los pedidos ya servidos se conservan.
-- No hace falta volver a publicar `firestore.rules`: no han cambiado.
+- **Últimos pedidos**: 30 minutos antes del cierre del servicio (configurable de 0 a 120 min en *Mesas y horarios*) los clientes ya no pueden pedir: ven el aviso "Cocina cerrada" y desaparecen los botones *Añadir*. Al activar la mesa se guarda la hora límite en `pedidosHasta` y las reglas de Firestore rechazan cualquier pedido posterior. Sala tampoco puede activar mesas nuevas pasada esa hora. La cuenta sigue visible.
+- **Cierre automático** (espera tras el cierre = *margen de cierre*): además de cualquier panel de sala/admin abierto, ahora también cierran la mesa caducada el panel de cocina y el móvil del propio cliente (las reglas solo lo permiten pasada `expiresAt`). Cocina y cliente no borran el código de la mesa; se sobrescribe en la siguiente activación.
+- Los cambios de horario solo afectan a las mesas que se activen después.
+- **Hay que volver a publicar `firestore.rules`** (límite de pedidos y cierre por cocina/cliente).
 - Sin emojis en la interfaz, salvo los iconos de la carta que distinguen pescado crudo/cocido, picante, vegetariano y carne.
 
 ## Cómo funciona la seguridad

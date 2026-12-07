@@ -8,7 +8,7 @@
 <script type="module">
 import {firebaseConfig as FBCFG,HORAS_SESION as H} from "./firebase-config.js";
 import {PLATOS,CATEGORIAS} from "./carta-data.js";
-import {NOMBRES,normalizar,validar,servicioEn,siguiente,rango} from "./horarios.js";
+import {NOMBRES,normalizar,validar,servicioEn,siguiente,rango,pedidosHasta} from "./horarios.js";
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,addDoc,collection,query,where,onSnapshot,Timestamp,increment,writeBatch,runTransaction} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
@@ -36,9 +36,9 @@ function start(vs){
     onSnapshot(query(collection(db,"orders"),where("status","in",["nuevo","preparando"])),s=>{
       if(!first&&s.docChanges().some(c=>c.type==="added"))beep();first=false;
       orders=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.createdAt?.seconds??1e12)-(b.createdAt?.seconds??1e12));renderK()});
-    setInterval(renderK,30000)}
+    setInterval(()=>{renderK();barrerCocina()},30000)}
   // Mesas: las ven sala y cocina (cocina las necesita para descartar pedidos de mesas ya cerradas)
-  onSnapshot(collection(db,"tables"),s=>{tables={};s.docs.forEach(d=>tables[d.id]=d.data());tablesReady=true;if(isSala){renderS();barrer()}if(isKit)renderK()});
+  onSnapshot(collection(db,"tables"),s=>{tables={};s.docs.forEach(d=>tables[d.id]=d.data());tablesReady=true;if(isSala){renderS();barrer()}if(isKit){renderK();barrerCocina()}});
   onSnapshot(doc(db,"config","servicios"),s=>{srvDoc=s.exists()?s.data():null;if(isSala){renderS();barrer()}if(isAdm)renderM();if(isKit)renderK()});
   if(isSala)setInterval(()=>{renderS();barrer()},20000);
   if(vs.includes("s"))onSnapshot(collection(db,"tablePins"),s=>{pins={};s.docs.forEach(d=>pins[d.id]=d.data());renderS()});
@@ -89,7 +89,8 @@ const activa=t=>!!t&&t.active&&!vencida(t,Date.now());
 const rangosTxt=a=>{const o=[];for(let i=0;i<a.length;){let j=i;while(j+1<a.length&&a[j+1]===a[j]+1)j++;if(j-i>=2)o.push(a[i]+"–"+a[j]);else for(let k=i;k<=j;k++)o.push(a[k]);i=j+1}return o.join(", ")};
 function estadoSala(){
   const now=new Date(),c=srvCfg(),sv=servicioEn(now,c);
-  if(sv)return{sv,txt:`Servicio de ${NOMBRES[sv.key]} (${rango(c[sv.key])}). Las mesas que sigan abiertas se cierran solas a las ${fh(sv.fin.getTime()+c.gracia*60000)}.`};
+  if(sv){const ph=pedidosHasta(sv,c),pasado=now.getTime()>=ph;
+    return{sv,txt:`Servicio de ${NOMBRES[sv.key]} (${rango(c[sv.key])}). `+(pasado?`Ya no se aceptan pedidos ni se activan mesas desde las ${fh(ph)}. `:`Últimos pedidos a las ${fh(ph)}. `)+`Las mesas que sigan abiertas se cierran solas a las ${fh(sv.fin.getTime()+c.gracia*60000)}.`}}
   const nx=siguiente(now,c);
   return{sv:null,txt:"Fuera de horario: no se pueden activar mesas."+(nx?` Próximo servicio: ${NOMBRES[nx.key]}, ${nx.ini.toDateString()===now.toDateString()?"hoy":"mañana"} a las ${fh(nx.ini)}.`:"")}
 }
@@ -105,6 +106,13 @@ function barrer(){
   Object.entries(tables).forEach(([n,t])=>{
     if(!t.active||!vencida(t,Date.now())||cerrando.has(n))return;
     cerrando.add(n);cerrarMesa(n,x=>vencida(x,Date.now()),{cierre:"auto"}).catch(()=>{}).finally(()=>cerrando.delete(n))})}
+// Cocina también cierra las mesas caducadas (sin borrar el código: solo sala puede). Las reglas solo lo permiten pasado expiresAt.
+function barrerCocina(){
+  if(isSala||!isKit||!tablesReady)return;
+  Object.entries(tables).forEach(([n,t])=>{
+    if(!t.active||t.expiresAt.toMillis()>Date.now()||cerrando.has(n))return;
+    cerrando.add(n);updateDoc(doc(db,"tables",n),{active:false,closedAt:Timestamp.now(),cierre:"auto"}).catch(()=>{}).finally(()=>cerrando.delete(n))})}
+const ultPed=t=>t.pedidosHasta?fh(t.pedidosHasta.toMillis()):(t.finAt?fh(t.finAt.toMillis()-srvCfg().ultimos*60000):"—");
 $("#gn").oninput=e=>{grupo=Math.max(0,Math.min(40,Math.floor(+e.target.value)||0));renderS()};
 $("#gm").onclick=()=>{grupo=Math.max(0,grupo-1);$("#gn").value=grupo||"";renderS()};
 $("#gp").onclick=()=>{grupo=Math.min(40,grupo+1);$("#gn").value=grupo;renderS()};
@@ -113,13 +121,14 @@ function renderS(){
   const {sv,txt}=estadoSala();
   $("#sEst").className="card "+(sv?"ok":"warn");$("#sEst").textContent=txt;
   let h="",ok=[];
+  const sinPedidos=!!sv&&Date.now()>=pedidosHasta(sv,srvCfg());
   for(let i=1;i<=NM();i++){const t=tables[i],act=activa(t),c=cap(i),cabe=!grupo||c>=grupo;
     if(!act&&grupo&&cabe)ok.push(i);
-    const btn=!sv?"<button disabled>Cerrado</button>":cabe?`<button data-open="${i}">Activar</button>`:"<button disabled>Muy pequeña</button>";
+    const btn=!sv?"<button disabled>Cerrado</button>":sinPedidos?"<button disabled>Sin pedidos</button>":cabe?`<button data-open="${i}">Activar</button>`:"<button disabled>Muy pequeña</button>";
     const cierre=act?fh(Math.min(t.expiresAt.toMillis(),t.finAt?t.finAt.toMillis()+gracia()*60000:Infinity)):"";
     h+=`<div class="card ${!act&&grupo?(cabe?"fit":"off"):""}" style="${act?"border-color:var(--acc)":""}"><div class="row"><b>Mesa ${i}</b><span class="tag ${act&&!t.ownerUid?"n":""}">${act?(t.ownerUid?"En uso":"Sin escanear"):"Libre"}</span></div>`+
     `<div style="margin-top:6px"><span class="tag cap" title="Comensales máximos">Máx. ${c}</span>${!act&&grupo&&!cabe?` <span class="tag bad">No caben ${grupo}</span>`:""}</div>`+
-    `<div class="p" style="font-size:26px;margin:8px 0 2px">${act?eur(t.cuenta||0):"–"}</div><div class="m" style="margin-bottom:8px">${act?plural(t.comensales||0)+(t.turno?" – "+(TL[t.turno]||t.turno):"")+"<br>Cierre automático: "+cierre:"&nbsp;"}</div>`+
+    `<div class="p" style="font-size:26px;margin:8px 0 2px">${act?eur(t.cuenta||0):"–"}</div><div class="m" style="margin-bottom:8px">${act?plural(t.comensales||0)+(t.turno?" – "+(TL[t.turno]||t.turno):"")+"<br>Últimos pedidos: "+ultPed(t)+"<br>Cierre automático: "+cierre:"&nbsp;"}</div>`+
     (act?`<div class="m" style="margin-bottom:8px">Código para el cliente: <b style="font-size:22px;letter-spacing:3px;color:var(--ink)">${pins[i]?esc(pins[i].pin):"—"}</b></div><button class="s" data-com="${i}">Comensales</button> <button class="w" data-cobrar="${i}">Cobrar</button> <button class="g" data-pin="${i}" title="Genera un código nuevo y libera la mesa para otro móvil">Código nuevo</button>`:btn)+`</div>`}
   $("#sGrid").innerHTML=`<div class="grid">${h}</div>`;
   $("#gs").textContent=grupo?(ok.length?`Mesas libres para ${grupo} (${ok.length}): ${rangosTxt(ok)}`:`Ninguna mesa libre admite ${grupo} comensales`):"";
@@ -139,6 +148,7 @@ function abrir(n,edit){
   const t=tables[n],mx=cap(n),now=new Date(),sc=srvCfg(),sv=servicioEn(now,sc);
   if(!mx)return;
   if(!edit&&!sv){alert("Fuera de horario: las mesas solo se pueden activar durante un servicio.");return}
+  if(!edit&&Date.now()>=pedidosHasta(sv,sc)){alert("Ya han pasado los últimos pedidos ("+fh(pedidosHasta(sv,sc))+"): no se pueden activar más mesas.");return}
   // Menú por defecto: mediodía entre semana = diario; noche y fines de semana = especial (el festivo lo elige el personal a mano)
   const t0=sv&&sv.key==="mediodia"&&now.getDay()%6!==0?"diario":"especial",
     cierre=sv?Math.min(Date.now()+H*3600e3,sv.fin.getTime()+sc.gracia*60000):0;
@@ -161,9 +171,10 @@ function abrir(n,edit){
         await updateDoc(doc(db,"tables",n),{comensales:c,cuenta:increment(r2((c-t.comensales)*p))})}
       else{const cf=srvCfg(),S=servicioEn(new Date(),cf);
         if(!S){$("#er").textContent="El servicio ha terminado: ya no se pueden activar mesas.";return}
+        if(Date.now()>=pedidosHasta(S,cf)){$("#er").textContent="Ya han pasado los últimos pedidos: no se pueden activar más mesas.";return}
         const sid=crypto.randomUUID(),b=writeBatch(db);
         b.set(doc(db,"tablePins",n),{pin:nuevoPin(),sessionId:sid});
-        b.set(doc(db,"tables",n),{active:true,comensales:c,turno:$("#tn").value,servicio:S.key,precioMenu:p,cuenta:r2(c*p),sessionId:sid,ownerUid:null,openedAt:Timestamp.now(),finAt:Timestamp.fromMillis(S.fin.getTime()),expiresAt:Timestamp.fromMillis(Math.min(Date.now()+H*3600e3,S.fin.getTime()+cf.gracia*60000))});
+        b.set(doc(db,"tables",n),{active:true,comensales:c,turno:$("#tn").value,servicio:S.key,precioMenu:p,cuenta:r2(c*p),sessionId:sid,ownerUid:null,openedAt:Timestamp.now(),finAt:Timestamp.fromMillis(S.fin.getTime()),pedidosHasta:Timestamp.fromMillis(pedidosHasta(S,cf)),expiresAt:Timestamp.fromMillis(Math.min(Date.now()+H*3600e3,S.fin.getTime()+cf.gracia*60000))});
         await b.commit()}
       $("#dlg").close()
     }catch(e){$("#er").textContent="No se pudo guardar: la mesa no admite ese número de comensales o no tienes permiso."}
@@ -174,13 +185,13 @@ function abrir(n,edit){
 function readDraft(){draft=[...document.querySelectorAll("[data-rg]")].map(r=>({d:+r.querySelector('[data-k="d"]').value,h:+r.querySelector('[data-k="h"]').value,c:+r.querySelector('[data-k="c"]').value}))}
 let isAdm=false;
 const mayus=s=>s[0].toUpperCase()+s.slice(1);
-function leerH(){const o={mediodia:{},noche:{}};document.querySelectorAll("[data-h]").forEach(i=>{const [a,b]=i.dataset.h.split(".");if(b)o[a][b]=i.value;else o.gracia=i.value===""?NaN:Math.floor(+i.value)});return o}
+function leerH(){const o={mediodia:{},noche:{}};document.querySelectorAll("[data-h]").forEach(i=>{const [a,b]=i.dataset.h.split(".");if(b)o[a][b]=i.value;else o[a]=i.value===""?NaN:Math.floor(+i.value)});return o}
 function renderM(){
   if(!isAdm)return;
   const r=draft||rangos(),hd=hdraft||srvCfg();
   $("#m").innerHTML=`<div class="card"><b>Horarios de servicio</b><p class="m">Según la hora, la mesa usa el menú de mediodía o el de noche, y solo se pueden activar mesas dentro de un servicio. Para cerrar a medianoche pon 00:00.</p><div class="grid">`+
   ["mediodia","noche"].map(k=>`<label class="m">${mayus(NOMBRES[k])}: abre<input type="time" data-h="${k}.ini" value="${hd[k].ini}"></label><label class="m">${mayus(NOMBRES[k])}: cierra<input type="time" data-h="${k}.fin" value="${hd[k].fin}"></label>`).join("")+
-  `<label class="m">Margen de cierre (minutos, de 0 a 30)<input type="number" min="0" max="30" data-h="gracia" value="${hd.gracia}"></label></div><p class="m">Pasada la hora de cierre más este margen, las mesas que sigan abiertas se cierran solas y sus pedidos pendientes se cancelan. Las cierra cualquier panel de sala o admin que esté abierto; mientras tanto, los clientes ya no pueden pedir.</p><p><button id="hSave">Guardar horarios</button> <span class="m" id="hMsg"></span></p></div>`+
+  `<label class="m">Últimos pedidos (minutos antes del cierre, de 0 a 120)<input type="number" min="0" max="120" data-h="ultimos" value="${hd.ultimos}"></label><label class="m">Espera tras el cierre (minutos, de 0 a 30)<input type="number" min="0" max="30" data-h="gracia" value="${hd.gracia}"></label></div><p class="m">Desde "cierre menos los minutos de últimos pedidos" los clientes ya no pueden pedir (lo comprueban las reglas de Firestore) y no se activan mesas nuevas. Pasada la hora de cierre más la espera, las mesas que sigan abiertas se cierran solas y sus pedidos pendientes se cancelan. Las cierra cualquier panel de sala, cocina o admin abierto, o el móvil de la propia mesa; mientras tanto, los clientes ya no pueden pedir. Los cambios solo afectan a las mesas que se activen a partir de ahora.</p><p><button id="hSave">Guardar horarios</button> <span class="m" id="hMsg"></span></p></div>`+
   `<div class="card"><b>Capacidad de las mesas</b><p class="m">Solo el admin puede cambiarla. Sala ve la capacidad de cada mesa y no puede asignar más comensales de los permitidos (lo comprueban también las reglas de Firestore).</p>`+
   r.map((x,i)=>`<div class="grid" data-rg="${i}" style="align-items:end;margin-bottom:8px"><label class="m">Desde la mesa<input type="number" min="1" data-k="d" value="${x.d}"></label><label class="m">Hasta la mesa<input type="number" min="1" data-k="h" value="${x.h}"></label><label class="m">Comensales máx.<input type="number" min="1" max="40" data-k="c" value="${x.c}"></label><button class="g" data-del="${i}">Quitar tramo</button></div>`).join("")+
   `<p><button class="s" id="mAdd">Añadir tramo</button> <button id="mSave">Guardar</button> <span class="m" id="mMsg"></span></p></div>`;
