@@ -9,12 +9,12 @@
 import {firebaseConfig as FBCFG,HORAS_SESION as H} from "./firebase-config.js";
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import {getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,addDoc,collection,query,where,onSnapshot,Timestamp,increment} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,addDoc,collection,query,where,onSnapshot,Timestamp,increment,writeBatch} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 const $=s=>document.querySelector(s),eur=n=>n.toFixed(2).replace(".",",")+" €";
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const app=initializeApp(FBCFG),auth=getAuth(app),db=getFirestore(app);
-const ROLES={sala:["s"],cocina:["k"],admin:["s","k","c"]};
-let started=false,tables={},orders=[],menu=[],audio,cfg={dia:0,noche:0,hora:17};
+const TL={diario:"mediodía",especial:"noche/finde/festivo"};const ROLES={sala:["s"],cocina:["k"],admin:["s","k","c"]};
+let started=false,tables={},orders=[],menu=[],audio,cfg={diario:17.95,especial:22.5,hora:17};
 $("#go").onclick=()=>signInWithEmailAndPassword(auth,$("#em").value,$("#pw").value).catch(()=>$("#err").textContent="Email o contraseña incorrectos");
 $("#out").onclick=()=>signOut(auth).then(()=>location.reload());
 function show(v){document.querySelectorAll("nav button").forEach(b=>b.className=b.dataset.v===v?"":"s");["s","k","c"].forEach(x=>$("#"+x).hidden=x!==v)}
@@ -35,7 +35,7 @@ function start(vs){
     setInterval(renderK,30000)}
   if(vs.includes("s"))onSnapshot(collection(db,"tables"),s=>{tables={};s.docs.forEach(d=>tables[d.id]=d.data());renderS()});
   if(vs.includes("s")||vs.includes("c"))onSnapshot(doc(db,"config","precios"),s=>{cfg={...cfg,...(s.data()||{})};renderS();renderC()});
-  if(vs.includes("c"))onSnapshot(collection(db,"menu"),s=>{menu=s.docs.map(d=>({id:d.id,...d.data()}));renderC()});
+  if(vs.includes("c"))onSnapshot(collection(db,"menu"),s=>{menu=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.n??1e9)-(b.n??1e9));renderC()});
   show(vs[0]);
 }
 function beep(){try{audio=audio||new AudioContext();const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+.25)}catch(e){}}
@@ -59,7 +59,7 @@ const plural=n=>n+" comensal"+(n==1?"":"es"),r2=n=>Math.round(n*100)/100;
 function renderS(){
   let h=`<div class="row" style="align-items:center;margin-bottom:10px"><span class="m">Número de mesas</span><input type="number" min="1" max="99" value="${N}" id="nm" style="width:80px"></div><div class="grid">`;
   for(let i=1;i<=N;i++){const t=tables[i],act=t&&t.active&&t.expiresAt.toMillis()>Date.now();
-    h+=`<div class="card" style="${act?"border-color:var(--acc)":""}"><div class="row"><b>Mesa ${i}</b><span class="tag ${act&&!t.ownerUid?"n":""}">${act?(t.ownerUid?"En uso":"Sin escanear"):"Libre"}</span></div><div class="p" style="font-size:26px;margin:10px 0 2px">${act?eur(t.cuenta||0):"–"}</div><div class="m" style="margin-bottom:8px">${act?plural(t.comensales||0)+(t.turno?" – "+t.turno:""):"&nbsp;"}</div>${act?`<button class="s" data-com="${i}">Comensales</button> <button class="w" data-cobrar="${i}">Cobrar</button>`:`<button data-open="${i}">Activar</button>`}</div>`}
+    h+=`<div class="card" style="${act?"border-color:var(--acc)":""}"><div class="row"><b>Mesa ${i}</b><span class="tag ${act&&!t.ownerUid?"n":""}">${act?(t.ownerUid?"En uso":"Sin escanear"):"Libre"}</span></div><div class="p" style="font-size:26px;margin:10px 0 2px">${act?eur(t.cuenta||0):"–"}</div><div class="m" style="margin-bottom:8px">${act?plural(t.comensales||0)+(t.turno?" – "+(TL[t.turno]||t.turno):""):"&nbsp;"}</div>${act?`<button class="s" data-com="${i}">Comensales</button> <button class="w" data-cobrar="${i}">Cobrar</button>`:`<button data-open="${i}">Activar</button>`}</div>`}
   $("#s").innerHTML=h+"</div>";
   $("#nm").onchange=e=>{N=Math.max(1,Math.min(99,+e.target.value||10));localStorage.nMesas=N;renderS()};
   document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>abrir(b.dataset.open,false));
@@ -67,9 +67,9 @@ function renderS(){
   document.querySelectorAll("[data-cobrar]").forEach(b=>b.onclick=()=>cobrar(b.dataset.cobrar));
 }
 function abrir(n,edit){
-  const t=tables[n],t0=new Date().getHours()>=cfg.hora?"noche":"dia";
+  const t=tables[n],t0=(()=>{const d=new Date();return d.getDay()%6==0||d.getHours()>=cfg.hora?"especial":"diario"})();
   $("#dlgBody").innerHTML=`<b>${edit?"Comensales":"Activar"} mesa ${n}</b><p class="m">Comensales</p><div class="row"><button class="g" id="mn">−</button><input id="cm" type="number" min="1" max="40" value="${edit?t.comensales:2}" style="text-align:center"><button class="g" id="mp">+</button></div>`+
-  (edit?"":`<p class="m">Menú</p><select id="tn"><option value="dia" ${t0=="dia"?"selected":""}>Día – ${eur(+cfg.dia||0)} por persona</option><option value="noche" ${t0=="noche"?"selected":""}>Noche – ${eur(+cfg.noche||0)} por persona</option></select>`)+
+  (edit?"":`<p class="m">Menú</p><select id="tn"><option value="diario" ${t0=="diario"?"selected":""}>Mediodía entre semana – ${eur(+cfg.diario||0)} por persona</option><option value="especial" ${t0=="especial"?"selected":""}>Noche, fin de semana o festivo – ${eur(+cfg.especial||0)} por persona</option></select>`)+
   `<p class="p" id="bt"></p><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">${edit?"Guardar":"Activar"}</button></div>`;
   const pm=()=>edit?(t.precioMenu||0):(+cfg[$("#tn").value]||0),cm=()=>Math.max(1,Math.min(40,+$("#cm").value||1));
   const upd=()=>$("#bt").textContent="Menú base: "+eur(r2(cm()*pm()))+(pm()?"":" (el admin aún no ha fijado el precio)");
@@ -83,24 +83,47 @@ function abrir(n,edit){
 }
 function cobrar(n){
   const t=tables[n],base=r2((t.comensales||0)*(t.precioMenu||0)),sup=r2((t.cuenta||0)-base);
-  $("#dlgBody").innerHTML=`<b>Cuenta mesa ${n}</b><div class="row" style="padding:6px 0"><span>Menú ${esc(t.turno||"")}: ${plural(t.comensales||0)} × ${eur(t.precioMenu||0)}</span><span>${eur(base)}</span></div><div class="row" style="padding:6px 0"><span>Suplementos y extras</span><span>${eur(sup)}</span></div><p class="p" style="font-size:24px">Total: ${eur(t.cuenta||0)}</p><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">Cobrado: cerrar mesa</button></div>`;
+  $("#dlgBody").innerHTML=`<b>Cuenta mesa ${n}</b><div class="row" style="padding:6px 0"><span>Menú ${esc(TL[t.turno]||t.turno||"")}: ${plural(t.comensales||0)} × ${eur(t.precioMenu||0)}</span><span>${eur(base)}</span></div><div class="row" style="padding:6px 0"><span>Suplementos y extras</span><span>${eur(sup)}</span></div><p class="p" style="font-size:24px">Total: ${eur(t.cuenta||0)}</p><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">Cobrado: cerrar mesa</button></div>`;
   $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
   $("#ok").onclick=async()=>{await updateDoc(doc(db,"tables",n),{active:false});$("#dlg").close()};
 }
 
 // ---- CARTA (solo admin): precios del menú y platos por solapas
-const CATS=["Refrescos","Entrantes","Fritos","Arroces","Fideos","Makis"];let tabC=null;
-const EJ=[["Refrescos","Coca-Cola","",2.2,[]],["Refrescos","Agua","",0,[]],["Entrantes","Edamame","",0,[]],["Entrantes","Sopa de miso","",0,[]],["Fritos","Gyozas de pollo","",0,[]],["Fritos","Langostinos crujientes","Con suplemento",3.5,[]],["Arroces","Arroz tres delicias","",0,[]],["Arroces","Arroz con ternera","",0,[]],["Fideos","Fideos yakisoba","",0,[]],["Fideos","Fideos con gambas","",0,[]],["Makis","Maki de salmón","8 piezas",0,[]],["Makis","Maki de atún picante","8 piezas",0,[["Extra salsa",0.5]]]];
+const CARTA={
+"Nigiri":["Nigiri Shake","Nigiri Maguro","Nigiri Ebi","Nigiri Tako","Nigiri Unagi","Nigiri Shiromi","Nigiri Shake Fire","Nigiri Maguro Fire","Nigiri Shiromi Fire","Nigiri Shake Cheese Fire"],
+"Temaki":["Temaki Shake","Temaki Ebitem","Temaki Ebi","Temaki Spicy Shake","Temaki Spicy Tori","Temaki Rosa Angel","Temaki Black Angel","Temaki Spicy Maguro"],
+"Entrantes":["Miso Soup","Wanton Soup","Sopa Agripicante","Arroz blanco","Mantou frito","Pan japonés frito","Spicy Tori Salad","Edamame","Goma Wakame","Ebi Salad"],
+"Fritos":["Calamar rebozado","Spicy Tori (tiras de pollo)","Patatas fritas","Tempura Kakiage","Flores de calabacín","Tempura Ebi","Samurai Stick","Tostada de langostino","Harumaki Ebi","Harumaki Tori","Harumaki Yasai","Japan Korokke","Cong You Bing","Cong You Bing con panceta"],
+"Uramaki":["Uramaki Fuji","Uramaki Yasai","Uramaki Exotic","Uramaki Ebitem","Uramaki Spicy Tuna","Uramaki Spicy Shake","Uramaki Philadelphia","Uramaki Spicy Tori","Uramaki Miura","Uramaki Shake","Uramaki Mediterráneo","Uramaki Canyon","Uramaki Banana","Uramaki Black Shake","Uramaki Ghibli","Uramaki Dragon","Uramaki Dragon New","Uramaki Futo Ebiten","Uramaki Salmon Plus","Uramaki Fruit"],
+"Hosomaki":["Kanimaki","Tekkamaki","Avomaki","Shakemaki","Miuramaki","Futomaki Shake","Futomaki Miura","Mangomaki","Strawberry","Hot Roll","Shakefurai"],
+"Ura roll":["Ura Roll Deluxe","Ura Roll Shake","Ura Roll Canyon Flambè","Ura Roll Spicy Tori Flambè","Ura Roll Philadelphia Flambè"],
+"Tartar y gunkan":["Tartar Black","Tartar White","Gunkan Shake","Gunkan Tobiko"],
+"Sushi mixto":["Shake Mix","Maki Mixto","Nigiri Mixto","Sushikotto","Uramaki Mixto","Hosomaki Mixto","Sushi Mixto"],
+"Dim sum y ramen":["Tagoji","Toga","Shaomai Ebi","Ebi Gyoza","Shaomai Special","Niku Gyoza","Niku Yaki Gyoza","Ramen Pork","Ramen Beef"],
+"Guabao y donburi":["Guabao Spicy Tori","Guabao Pork","Guabao Shake Delight","Donburi Gongbao Ebi","Donburi Ma Po Pork Spicy","Donburi Sushiko Special","Onigiri Shake","Onigiri Miura","Onigiri Tuna"],
+"Poke":["Poke Shake","Poke Sea Fresh","Poke Maguro"],
+"Fideos y arroces":["Yaki Udon Yasai","Yaki Udon Tori","Yaki Udon Gyu","Yaki Udon Kaisen","Yaki Soba Kaisen","Yaki Soba Tori","Yaki Soba Yasai","Arroz Venere con verduras","Arroz Venere con marisco","Fideos de soja Gyu","Fideos de soja Tori","Fideos de soja Yasai","Fideos de soja Kaisen","Fideos de arroz Yasai","Fideos de arroz Tori","Fideos de arroz Gyu","Fideos de arroz Kaisen","Yaki Meshi Yasai","Yaki Meshi Tori","Yaki Meshi Gyu","Yaki Meshi Kaisen","Yaki Meshi Curry Tori","Arroz tres delicias"],
+"Teppanyaki y wok":["Ternera picante","Shiromi Yaki","Gongbao Ebi","Yakitori","Verduras mixta","Lemon Tori","Curry Tori","Cerdo agridulce","Pollo con bambú y setas","Langostinos con bambú y setas","Ternera con bambú y setas","Pollo con almendras","Calamar y langostinos con sal y pimienta","Ternera con verduras","Gongbao Tori","Gyu Yaki"],
+"Special sushi (+1 €)":["Carpaccio flambeado mixta","Carpaccio mixta","Carpaccio de pulpo","Sashimi mixto","Tartar Mango Shake","Tartar de salmón","Tartar de atún","Sashimi Shake","Sashimi Maguro","Sashimi Shiromi","Sashimi Tako","Gunkan Shake Roll","Gunkan Maguro Roll","Susalovers"],
+"Special cooked (+1 €)":["Uramaki Black Dragon","Uramaki Black Dragon New","Uramaki Black Ebiten","Shakeroll Yasai","Shakeroll Ebi","Langostino al wok sal y pimienta","Ebi Kushi","Shake Teriyaki","Ebi Yaki","Meat Wok","Fish Wok","Takoyaki"],
+"Postres":["Sushi Choco Strawberry|6","Sushi Choco Banana|6","Piña fresca|4.5","Fresas con chocolate|6","Suflé de chocolate|6.5","Helado de coco relleno|5","Helado de limón relleno|5","Helado|4","Sorbete de limón|4","Sorbete de café|4","Waffle|6","Coco dulce|5","Helado frito|5","Temaki Fruit Party|6","Nigiri Tropical|6","Maki Sensation|6","Black Forest Rolls|6","Cheese Cake Fantasy|6","Sweet Dim Sum Tris|6","Mochi (2 uds)|5","Twitty Fior di Latte|5","Man in Black Vanilla|5","Hip Hop Fresa|5","Cip Chocolate|5"],
+"Bebidas":["Agua|2.8","Agua con gas|2.8","Coca-Cola|3","Coca-Cola Zero|3","Fanta|3","Sprite|3","Estathé limón|3","Estathé melocotón|3","Nestea limón|3","Aquarius|3","Té verde|2.6","Infusión|2","Zumo de naranja|3","Zumo de melocotón|3","Zumo de piña|3"],
+"Cervezas":["Cerveza botella|3.2","Cerveza botella 0,0|3.2","Radler|3.2","Sapporo|4","Asahi|4"],
+"Café y licores":["Café solo|1.5","Cortado|1.7","Café con leche|1.8","Café americano|1.8","Café ginseng|1.8","Carajillo|2.8","Trifásico|2.8","Sake|3","Sake dulce|3","Whisky|3","Coñac|3","Vodka|3","Licores|3"],
+"Vinos y cavas":["Vino blanco (copa)|3","Vino blanco de la casa|10.95","Castillo Monjardín Chardonnay|12.95","Gilda Verdejo|13.95","Apertas Godello|14.95","Bicos Albariño|15.95","José Pariente Verdejo|17.95","Blanc Pescador|10.95","Viña Sol|14.95","Perro Verde|17.95","Viña Esmeralda|15.95","Sumarocca|15.95","Abadía San Campio Albariño|16.95","Terlano Nova Domus|72.95","Vino tinto (copa)|3","Vino tinto de la casa|10.95","Sangría tinto 1 L|14.95","Finca Resalso|14.95","Sierra Cantabria|15.95","Coto Crianza|15.95","Marqués de Cáceres|15.95","Ramon Bilbao|14.95","Honoro Vera|12.95","Barba Azul Tabernet|15.95","Cune|15.95","Brunello di Montalcino Banfi|60.95","Vino rosado (copa)|3","Vino rosado de la casa|10.95","Cresta Rosa|10.95","Mateus Rosé|12.95","Lambrusco|10.95","Cava (copa)|3","Visiega Brut|10.95","Sangría de cava 1 L|15.95","Cava de la casa|16.95","Anna de Codorníu|16.95","Agusti Torelló Selec. Sumille|16.95","Franciacorta Cuvée Prestige|50.95","Franciacorta Cuvée Prestige Rosé|65.95","Trento Maximum Blanc de Blancs|45.95"]
+};
+const PRECIO={"Special sushi (+1 €)":1,"Special cooked (+1 €)":1},CATS=Object.keys(CARTA);let tabC=null;
+const EJ=Object.entries(CARTA).flatMap(([c,l])=>l.map(x=>{const [n,p]=x.split("|");return [c,n,p!==undefined?+p:(PRECIO[c]||0)]}));
 function renderC(){
   const cats=[...new Set([...CATS,...menu.map(d=>d.category||"Carta")])];if(!cats.includes(tabC))tabC=cats[0];
-  $("#c").innerHTML=`<div class="card"><b>Precio del menú por persona</b><div class="grid" style="margin-top:8px"><label class="m">Día (€)<input id="pd" type="number" step="0.01" value="${cfg.dia}"></label><label class="m">Noche (€)<input id="pn" type="number" step="0.01" value="${cfg.noche}"></label><label class="m">Noche desde las (hora)<input id="ph" type="number" min="0" max="23" value="${cfg.hora}"></label></div><p><button id="sp">Guardar precios</button></p></div>`+
-  `<div class="card"><b>Añadir plato</b><p class="m">Si está incluido en el menú, deja el suplemento en 0.</p><p><input id="nn" placeholder="Nombre"></p><p><input id="nc" list="cl" value="${esc(tabC)}" placeholder="Categoría"><datalist id="cl">${cats.map(c=>`<option value="${esc(c)}">`).join("")}</datalist></p><p><input id="np" type="number" step="0.01" placeholder="Suplemento € (0 = incluido)"></p><p><input id="ne" placeholder="Extras: queso:1.5, huevo:1"></p><button id="add">Guardar plato</button> ${menu.length?'<button class="g" id="clr">Borrar todos los platos</button>':'<button class="s" id="seed">Cargar carta de ejemplo</button>'}</div>`+
+  $("#c").innerHTML=`<div class="card"><b>Precio del menú por persona</b><div class="grid" style="margin-top:8px"><label class="m">Mediodía entre semana (€)<input id="pd" type="number" step="0.01" value="${cfg.diario}"></label><label class="m">Noche, fin de semana y festivos (€)<input id="pn" type="number" step="0.01" value="${cfg.especial}"></label><label class="m">Noche desde las (hora)<input id="ph" type="number" min="0" max="23" value="${cfg.hora}"></label></div><p><button id="sp">Guardar precios</button></p></div>`+
+  `<div class="card"><b>Añadir plato</b><p class="m">Si está incluido en el menú, deja el suplemento en 0.</p><p><input id="nn" placeholder="Nombre"></p><p><input id="nc" list="cl" value="${esc(tabC)}" placeholder="Categoría"><datalist id="cl">${cats.map(c=>`<option value="${esc(c)}">`).join("")}</datalist></p><p><input id="np" type="number" step="0.01" placeholder="Suplemento € (0 = incluido)"></p><p><input id="ne" placeholder="Extras: queso:1.5, huevo:1"></p><button id="add">Guardar plato</button> ${menu.length?'<button class="g" id="clr">Borrar todos los platos</button>':'<button class="s" id="seed">Cargar carta del restaurante</button>'}</div>`+
   `<div class="tabs">${cats.map(c=>`<button class="${c===tabC?"":"s"}" data-tc="${esc(c)}">${esc(c)}</button>`).join("")}</div>`+
   menu.filter(d=>(d.category||"Carta")===tabC).map(d=>`<div class="card row"><div><b>${esc(d.name)}</b><div class="m">${esc(d.desc||"")}${(d.extras||[]).length?" Extras: "+d.extras.map(e=>esc(e.name)+" +"+eur(e.price)).join(", "):""}</div></div><div><input type="number" step="0.01" value="${d.price}" data-p="${d.id}" style="width:80px" aria-label="Suplemento"> <button class="g" data-d="${d.id}">Borrar</button></div></div>`).join("");
-  $("#sp").onclick=()=>setDoc(doc(db,"config","precios"),{dia:+$("#pd").value||0,noche:+$("#pn").value||0,hora:+$("#ph").value||17});
+  $("#sp").onclick=()=>setDoc(doc(db,"config","precios"),{diario:+$("#pd").value||0,especial:+$("#pn").value||0,hora:+$("#ph").value||17});
   document.querySelectorAll("[data-tc]").forEach(b=>b.onclick=()=>{tabC=b.dataset.tc;renderC()});
   $("#add").onclick=()=>{const ex=$("#ne").value.split(",").map(x=>x.split(":")).filter(x=>x[0].trim()&&x[1]).map(x=>({name:x[0].trim(),price:+x[1]}));if(!$("#nn").value)return;tabC=$("#nc").value||"Carta";addDoc(collection(db,"menu"),{name:$("#nn").value,category:tabC,price:+$("#np").value||0,extras:ex,active:true})};
-  if($("#seed"))$("#seed").onclick=()=>EJ.forEach(([c,n,d,p,e])=>addDoc(collection(db,"menu"),{category:c,name:n,desc:d,price:p,extras:e.map(([a,b])=>({name:a,price:b})),active:true}));
+  if($("#seed"))$("#seed").onclick=()=>{const b=writeBatch(db);EJ.forEach(([c,n,p],k)=>b.set(doc(collection(db,"menu")),{n:k,category:c,name:n,price:p,extras:[],active:true}));b.commit()};
   if($("#clr"))$("#clr").onclick=()=>{if(confirm("¿Borrar TODOS los platos de la carta?"))menu.forEach(d=>deleteDoc(doc(db,"menu",d.id)))};
   document.querySelectorAll("[data-p]").forEach(i=>i.onchange=()=>updateDoc(doc(db,"menu",i.dataset.p),{price:+i.value||0}));
   document.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>deleteDoc(doc(db,"menu",b.dataset.d)));
