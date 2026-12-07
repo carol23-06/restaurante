@@ -5,10 +5,10 @@ header{padding:16px;font-weight:700;font-size:20px;border-bottom:1px solid var(-
 header small{font-weight:400;color:var(--mut);font-size:14px}
 main{max-width:720px;margin:0 auto;padding:12px}
 h2{font-size:15px;color:var(--mut);margin:22px 4px 8px;font-weight:600}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:8px;min-width:0;overflow-wrap:anywhere}
 .row{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
 .p{font-weight:700;white-space:nowrap}.m{color:var(--mut);font-size:14px}
-button{font:inherit;border:0;border-radius:8px;padding:9px 14px;background:var(--acc);color:#fff;cursor:pointer;font-weight:600}
+button{overflow-wrap:normal;font:inherit;border:0;border-radius:8px;padding:9px 14px;background:var(--acc);color:#fff;cursor:pointer;font-weight:600}
 button.s{background:var(--acc2);color:var(--acc)}button.w{background:var(--warn)}button.g{background:transparent;color:var(--mut);border:1px solid var(--line)}
 button:focus-visible,input:focus-visible,label:focus-within{outline:3px solid var(--acc);outline-offset:2px}
 input,select{font:inherit;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);width:100%}
@@ -35,3 +35,5 @@ html{scroll-behavior:smooth}
 .dh{display:flex;gap:12px;align-items:flex-start;min-width:0}
 .ph{width:88px;height:88px;object-fit:cover;border-radius:10px;flex:none;cursor:zoom-in;background:var(--acc2)}
 .thm{width:56px;height:56px;object-fit:cover;border-radius:8px;flex:none;background:var(--acc2)}
+.gs{font-weight:700;margin:10px 0 0;white-space:normal;overflow-wrap:anywhere}
+button:disabled{opacity:.5;cursor:not-allowed}

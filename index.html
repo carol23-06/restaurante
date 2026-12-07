@@ -21,15 +21,19 @@ const uid=(await signInAnonymously(auth)).user.uid;
 let menu=null,cart=[],enviados=0,sid=null,claiming=false,cuenta=0,myOrders=[],unsub=null,subSid=null,acctOpen=false,info={};
 onSnapshot(doc(db,"tables",mesa),async s=>{
   const t=s.data();
-  if(!t||!t.active||t.expiresAt.toMillis()<Date.now()){sid=null;return msg("Mesa cerrada","Pide al personal que active tu mesa y vuelve a escanear el QR.")}
+  if(!t||!t.active||t.expiresAt.toMillis()<Date.now())return cerrada();
   if(sid&&sid!==t.sessionId){cart=[];enviados=0}
   sid=t.sessionId;cuenta=t.cuenta||0;info=t;
+  $("#mesaLbl").textContent="Mesa "+mesa+(t.servicio?" · menú de "+SN[t.servicio]:"");
   if(!t.ownerUid)return pedirCodigo();
   if(t.ownerUid!==uid)return msg("Mesa en uso desde otro móvil","Si es tu mesa, avisa al personal para que la reabra.");
   if(!menu){menu=(await getDocs(collection(db,"menu"))).docs.map(d=>({id:d.id,...d.data()})).filter(d=>d.active!==false).sort((a,b)=>(a.n??1e9)-(b.n??1e9))}
   watch();render();
 });
-function watch(){if(subSid===sid)return;unsub&&unsub();subSid=sid;myOrders=[];unsub=onSnapshot(query(collection(db,"orders"),where("uid","==",uid),where("sessionId","==",sid)),s=>{myOrders=s.docs.map(d=>d.data()).sort((a,b)=>(a.createdAt?.seconds||0)-(b.createdAt?.seconds||0));render()})}
+const SN={mediodia:"mediodía",noche:"noche"};
+function cerrada(){sid=null;cart=[];info={};unsub&&unsub();unsub=null;subSid=null;myOrders=[];if($("#dlg").open)$("#dlg").close();msg("Mesa cerrada","Gracias por tu visita. Para volver a pedir, pide al personal que active tu mesa y vuelve a escanear el QR.")}
+setInterval(()=>{if(sid&&info.expiresAt&&info.expiresAt.toMillis()<Date.now())cerrada()},15000);
+function watch(){if(subSid===sid)return;unsub&&unsub();subSid=sid;myOrders=[];unsub=onSnapshot(query(collection(db,"orders"),where("uid","==",uid),where("sessionId","==",sid)),s=>{myOrders=s.docs.map(d=>d.data()).sort((a,b)=>(a.createdAt?.seconds||0)-(b.createdAt?.seconds||0));if(sid)render()})}
 // La mesa se reclama con el código de 4 cifras que da el personal (así nadie que conozca el enlace puede adelantarse al comensal)
 let pinShown=false;
 function pedirCodigo(){
@@ -42,7 +46,7 @@ function pedirCodigo(){
     claiming=false};
   $("#pinOk").onclick=go;$("#pin").onkeydown=e=>{if(e.key==="Enter")go()};$("#pin").focus();
 }
-const sv={listo:["Listo",""],nuevo:["En cocina","n"],preparando:["En cocina","n"]};
+const sv={listo:["Listo",""],nuevo:["En cocina","n"],preparando:["En cocina","n"],cancelado:["Cancelado","bad"]};
 const sum=i=>(i.price+i.extras.reduce((a,e)=>a+e.price,0))*i.qty;
 const base=()=>info.comensales?`<div class="row" style="margin-top:8px"><span>Menú ${esc(TL[info.turno]||info.turno||"")}: ${info.comensales} × ${eur(info.precioMenu||0)}</span><b>${eur(info.comensales*(info.precioMenu||0))}</b></div>`:"";
 function acct(){
@@ -60,25 +64,27 @@ const enCarrito=()=>cart.filter(isBeb).reduce((a,l)=>a+l.qty,0);
 const pend=()=>Math.max(0,(info.comensales||0)-bebHechas());       // sin contar el carrito
 const falta=()=>Math.max(0,pend()-enCarrito());                     // contando lo que hay en el carrito (se recalcula solo al quitar o cancelar)
 function banner(){const p=pend();if(!p)return"";const f=falta(),c=p-f;
-  return f?`<div class="card warn">🥤 Es obligatorio pedir al menos 1 bebida por persona: te ${f==1?"falta":"faltan"} <b>${f}</b>${c?` (ya llevas ${c} en el carrito sin enviar)`:""}.</div>`
-  :`<div class="card ok">✓ Bebidas obligatorias cubiertas con lo que llevas en el carrito. Envía el pedido para confirmarlas.</div>`}
+  return f?`<div class="card warn">Es obligatorio pedir al menos 1 bebida por persona: te ${f==1?"falta":"faltan"} <b>${f}</b>${c?` (ya llevas ${c} en el carrito sin enviar)`:""}.</div>`
+  :`<div class="card ok">Bebidas obligatorias cubiertas con lo que llevas en el carrito. Envía el pedido para confirmarlas.</div>`}
 const icons=d=>(d.icons||[]).map(c=>ICONOS[c]?`<span class="ic ic-${c}" title="${ICONOS[c][1]}" aria-label="${ICONOS[c][1]}">${ICONOS[c][0]}</span>`:"").join("");
 let tab=null,infoOpen=false;
+// Cada mesa ve el menú de su servicio (mediodía o noche); un plato sin servicio asignado sale en los dos
+const vis=()=>menu.filter(d=>!d.servicio||!info.servicio||d.servicio===info.servicio);
 function infoCard(){return `<details class="card" id="inf" ${infoOpen?"open":""}><summary><b>Información del menú, iconos y alérgenos</b></summary><ul class="m" style="padding-left:18px">${INFO.map(t=>`<li>${esc(t)}</li>`).join("")}</ul><p class="m"><b>Iconos:</b> ${Object.values(ICONOS).map(i=>i[0]+" "+i[1]).join(" · ")}</p><p class="m"><b>Alérgenos:</b> ${Object.entries(ALERGENOS).map(([k,v])=>`${v} (${k})`).join(" · ")}</p></details>`}
 const foto=d=>d.foto?`<img class="ph" src="${esc(d.foto)}" alt="${esc(d.name)}" loading="lazy" data-z="${d.id}">`:"";
 function dish(d){const pr=d.price>0?((d.category||"").startsWith("Special")?"+":"")+eur(d.price):"Incluido";
   return `<div class="card row"><div class="dh">${foto(d)}<div><b>${d.num?`<span class="num">${esc(d.num)}</span> `:""}${esc(d.name)}</b> ${d.nuevo?'<span class="tag nw">NEW</span>':""}<div class="m">${esc(d.desc||"")}${d.alerg?` <b>(${esc(d.alerg)})</b>`:""}</div><div>${icons(d)}</div></div></div><div><div class="p">${pr}</div><button class="s" data-id="${d.id}">Añadir</button></div></div>`}
 function render(){
   // Toda la carta en una sola lista, con un título por sección. Las pestañas de arriba son solo un índice.
-  const cats=[...new Set(menu.map(d=>d.category||"Carta"))];
+  const cats=[...new Set(vis().map(d=>d.category||"Carta"))];
   if(!cats.includes(tab))tab=cats[0];
   let h="";
   cats.forEach((c,ci)=>{
     h+=`<h2 class="sec" id="sec-${ci}" data-c="${esc(c)}">${esc(c)}</h2>`+(CAT_NOTAS[c]?`<div class="card m">${esc(CAT_NOTAS[c])}</div>`:"");
     let last=null;
-    menu.filter(d=>(d.category||"Carta")===c).forEach(d=>{const sb=d.sub||"";if(sb!==last){if(sb)h+=`<h3 class="sub">${esc(sb)}</h3>`;last=sb}h+=dish(d)});
+    vis().filter(d=>(d.category||"Carta")===c).forEach(d=>{const sb=d.sub||"";if(sb!==last){if(sb)h+=`<h3 class="sub">${esc(sb)}</h3>`;last=sb}h+=dish(d)});
   });
-  $("#app").innerHTML=infoCard()+`<div id="bnr">${banner()}</div>`+(menu.length?`<div class="tabs" id="idx">`+cats.map((c,ci)=>`<button class="${c===tab?"":"s"}" data-t="${ci}">${esc(c)}</button>`).join("")+`</div>`+h:'<div class="msg"><b>Carta vacía</b>El personal aún no ha cargado platos.</div>');
+  $("#app").innerHTML=infoCard()+`<div id="bnr">${banner()}</div>`+(vis().length?`<div class="tabs" id="idx">`+cats.map((c,ci)=>`<button class="${c===tab?"":"s"}" data-t="${ci}">${esc(c)}</button>`).join("")+`</div>`+h:'<div class="msg"><b>Carta vacía</b>No hay platos para este servicio. Avisa al personal.</div>');
   const ac=acct();if(ac)$("#app").insertAdjacentHTML("afterbegin",ac);
   document.querySelectorAll("[data-t]").forEach(b=>b.onclick=()=>{const t=document.getElementById("sec-"+b.dataset.t);if(t)t.scrollIntoView({behavior:"smooth",block:"start"})});
   document.querySelectorAll("[data-id]").forEach(b=>b.onclick=()=>pick(menu.find(d=>d.id===b.dataset.id)));

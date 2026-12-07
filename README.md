@@ -4,7 +4,8 @@ Web que se abre al escanear el QR de una mesa. Carrito con extras, varios pedido
 
 ## Archivos
 - `docs/index.html`: carta y carrito del cliente
-- `docs/staff.html`: cocina, sala (activar/cerrar mesas y ver cuenta) y carta
+- `docs/staff.html`: cocina, sala (activar/cerrar mesas y ver cuenta), carta, mesas y horarios
+- `docs/horarios.js`: lógica de servicios (mediodía/noche)
 - `docs/qr.html`: genera e imprime los QR de las mesas
 - `firestore.rules`: seguridad (sesiones por mesa)
 
@@ -31,6 +32,15 @@ Alternativa a la CLI: pega `firestore.rules` en Firestore > Reglas, y sube `docs
 - **Capacidad de mesas** (pestaña *Mesas*, solo admin): 1-30 = 4 comensales, 31-45 = 2, 46-50 = 6. Sala la ve en cada mesa y puede escribir el tamaño del grupo para bloquear las mesas que no les caben. Las reglas de Firestore rechazan además cualquier intento de superar la capacidad.
 - **Bebidas obligatorias**: el cliente ve en vivo cuántas le faltan, contando el carrito. Si quita la bebida o cancela el pedido, el contador vuelve a subir. Solo cuenta lo enviado a cocina.
 - Tras actualizar, vuelve a publicar `firestore.rules` (se añaden `config/*` y el límite de comensales).
+
+## Horarios, menús y cierre automático
+- **Horarios de servicio** (pestaña *Mesas y horarios*, solo admin): por defecto mediodía 12:30-16:30 y noche 20:00-24:00. Para cerrar a medianoche se pone 00:00. Un servicio puede cruzar la medianoche (p. ej. 20:00-01:00). Se guardan en `config/servicios`.
+- **Menú según la hora**: al activar una mesa se guarda en qué servicio está (`servicio`). El cliente solo ve los platos de ese servicio. En *Carta*, cada plato tiene un selector (mediodía y noche / solo mediodía / solo noche). Los precios (diario / especial) se siguen eligiendo al activar la mesa; por defecto es *diario* entre semana al mediodía y *especial* en el resto.
+- **Solo se activan mesas dentro de un servicio.** Fuera de horario, los botones aparecen como *Cerrado*. Para probar fuera de horario, cambia temporalmente los horarios.
+- **Cierre automático**: cada mesa caduca a la hora de cierre del servicio más el *margen de cierre* (0 a 30 min, por defecto 30), y nunca después de `HORAS_SESION`. Desde esa hora los clientes ya no pueden pedir (lo comprueban las reglas de Firestore). Sin Cloud Functions, quien marca la mesa como cerrada es cualquier panel de sala o admin que esté abierto (revisa cada 20 s).
+- **Al cerrar una mesa** (cobrada o cierre automático) los pedidos que seguían pendientes pasan a *cancelado* y desaparecen de cocina; el código de la mesa se borra y el cliente ve *Mesa cerrada*. La cocina descarta además por sí sola los pedidos de mesas cerradas. Los pedidos ya servidos se conservan.
+- No hace falta volver a publicar `firestore.rules`: no han cambiado.
+- Sin emojis en la interfaz, salvo los iconos de la carta que distinguen pescado crudo/cocido, picante, vegetariano y carne.
 
 ## Cómo funciona la seguridad
 - El QR solo lleva `?mesa=N`. No contiene ningún secreto.

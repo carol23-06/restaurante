@@ -2,20 +2,22 @@
 <title>Panel del personal</title><link rel="stylesheet" href="style.css"><style>.tabs{display:flex;gap:6px;overflow-x:auto;padding:4px 0 10px}.tabs button{white-space:nowrap}</style></head><body>
 <header><span>Panel del personal</span><button class="g" id="out" hidden>Salir</button></header>
 <main id="login"><div class="card"><p><input id="em" type="email" placeholder="Email" autocomplete="username"></p><p><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password"></p><button id="go">Entrar</button> <span class="m" id="err"></span></div></main>
-<div id="panel" hidden><nav id="nav"><button data-v="s" hidden>Sala</button><button data-v="k" hidden>Cocina</button><button data-v="c" hidden>Carta</button><button data-v="m" hidden>Mesas</button></nav>
-<main><div id="s" hidden><div class="card" id="sTop"><b>¿Cuántos son en el grupo?</b><p class="m">Pon el tamaño del grupo y verás qué mesas libres les caben (las demás quedan bloqueadas).</p><div class="row" style="align-items:center"><button class="g" id="gm">−</button><input id="gn" type="number" min="0" max="40" placeholder="Sin filtrar" style="text-align:center"><button class="g" id="gp">+</button><button class="s" id="gx">Quitar</button></div><p class="p" id="gs" style="margin:10px 0 0"></p></div><div id="sGrid"></div></div><div id="k" hidden></div><div id="c" hidden></div><div id="m" hidden></div></main></div>
+<div id="panel" hidden><nav id="nav"><button data-v="s" hidden>Sala</button><button data-v="k" hidden>Cocina</button><button data-v="c" hidden>Carta</button><button data-v="m" hidden>Mesas y horarios</button></nav>
+<main><div id="s" hidden><div class="card" id="sEst"></div><div class="card" id="sTop"><b>¿Cuántos son en el grupo?</b><p class="m">Pon el tamaño del grupo y verás qué mesas libres les caben (las demás quedan bloqueadas).</p><div class="row" style="align-items:center"><button class="g" id="gm">−</button><input id="gn" type="number" min="0" max="40" placeholder="Sin filtrar" style="text-align:center"><button class="g" id="gp">+</button><button class="s" id="gx">Quitar</button></div><p class="gs" id="gs"></p></div><div id="sGrid"></div></div><div id="k" hidden></div><div id="c" hidden></div><div id="m" hidden></div></main></div>
 <dialog id="dlg"><div id="dlgBody"></div></dialog>
 <script type="module">
 import {firebaseConfig as FBCFG,HORAS_SESION as H} from "./firebase-config.js";
 import {PLATOS,CATEGORIAS} from "./carta-data.js";
+import {NOMBRES,normalizar,validar,servicioEn,siguiente,rango} from "./horarios.js";
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import {getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,addDoc,collection,query,where,onSnapshot,Timestamp,increment,writeBatch} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import {getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,addDoc,collection,query,where,onSnapshot,Timestamp,increment,writeBatch,runTransaction} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 const $=s=>document.querySelector(s),eur=n=>n.toFixed(2).replace(".",",")+" €";
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const app=initializeApp(FBCFG),auth=getAuth(app),db=getFirestore(app);
 const TL={diario:"mediodía",especial:"noche/finde/festivo"};const ROLES={sala:["s"],cocina:["k"],admin:["s","k","c","m"]};
-let started=false,tables={},orders=[],menu=[],audio,cfg={diario:17.95,especial:22.5,hora:17};
+let started=false,tables={},orders=[],menu=[],audio,cfg={diario:17.95,especial:22.5};
+let srvDoc=null,tablesReady=false,isSala=false,isKit=false,hdraft=null;const cerrando=new Set(),cancelando=new Set();
 $("#go").onclick=()=>signInWithEmailAndPassword(auth,$("#em").value,$("#pw").value).catch(()=>$("#err").textContent="Email o contraseña incorrectos");
 $("#out").onclick=()=>signOut(auth).then(()=>location.reload());
 function show(v){document.querySelectorAll("nav button").forEach(b=>b.className=b.dataset.v===v?"":"s");["s","k","c","m"].forEach(x=>$("#"+x).hidden=x!==v)}
@@ -29,13 +31,16 @@ onAuthStateChanged(auth,async u=>{
   if(!started){started=true;start(vs)}
 });
 function start(vs){
-  isAdm=vs.includes("m");
-  if(vs.includes("k")){let first=true;
+  isAdm=vs.includes("m");isSala=vs.includes("s");isKit=vs.includes("k");
+  if(isKit){let first=true;
     onSnapshot(query(collection(db,"orders"),where("status","in",["nuevo","preparando"])),s=>{
       if(!first&&s.docChanges().some(c=>c.type==="added"))beep();first=false;
       orders=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.createdAt?.seconds??1e12)-(b.createdAt?.seconds??1e12));renderK()});
     setInterval(renderK,30000)}
-  if(vs.includes("s"))onSnapshot(collection(db,"tables"),s=>{tables={};s.docs.forEach(d=>tables[d.id]=d.data());renderS()});
+  // Mesas: las ven sala y cocina (cocina las necesita para descartar pedidos de mesas ya cerradas)
+  onSnapshot(collection(db,"tables"),s=>{tables={};s.docs.forEach(d=>tables[d.id]=d.data());tablesReady=true;if(isSala){renderS();barrer()}if(isKit)renderK()});
+  onSnapshot(doc(db,"config","servicios"),s=>{srvDoc=s.exists()?s.data():null;if(isSala){renderS();barrer()}if(isAdm)renderM();if(isKit)renderK()});
+  if(isSala)setInterval(()=>{renderS();barrer()},20000);
   if(vs.includes("s"))onSnapshot(collection(db,"tablePins"),s=>{pins={};s.docs.forEach(d=>pins[d.id]=d.data());renderS()});
   if(vs.includes("s")||vs.includes("m"))onSnapshot(doc(db,"config","mesas"),s=>{mesasCfg=s.exists()?s.data():null;renderS();renderM()});
   if(vs.includes("s")||vs.includes("c"))onSnapshot(doc(db,"config","precios"),s=>{cfg={...cfg,...(s.data()||{})};renderS();renderC()});
@@ -45,13 +50,22 @@ function start(vs){
 function beep(){try{audio=audio||new AudioContext();const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+.25)}catch(e){}}
 
 // ---- COCINA: recuento total + pedidos por mesa (los que más esperan, arriba)
+// Un pedido solo cuenta si su mesa sigue abierta con la misma sesión. Si la mesa se cierra (cobrada, se van antes o cierre automático),
+// los pedidos que seguían pendientes se marcan "cancelado" y desaparecen de cocina.
+const vivo=o=>{const t=tables[o.mesa];return !!t&&activa(t)&&t.sessionId===o.sessionId};
+const pendientes=()=>tablesReady?orders.filter(vivo):[];
+function huerfanos(){
+  if(!isKit||!tablesReady)return;
+  orders.forEach(o=>{if(vivo(o)||cancelando.has(o.id))return;
+    cancelando.add(o.id);updateDoc(doc(db,"orders",o.id),{status:"cancelado"}).catch(()=>cancelando.delete(o.id))})}
 const key=i=>i.name+(i.extras.length?" + "+i.extras.map(e=>e.name).join(", "):"");
 function renderK(){
-  if(!orders.length){$("#k").innerHTML='<div class="msg"><b>Sin pedidos pendientes</b>Los nuevos aparecerán aquí con un aviso sonoro.</div>';return}
-  const tot={};orders.forEach(o=>o.items.forEach(i=>{const k=key(i);tot[k]=(tot[k]||0)+i.qty}));
+  if(!tablesReady)return;huerfanos();const os=pendientes();
+  if(!os.length){$("#k").innerHTML='<div class="msg"><b>Sin pedidos pendientes</b>Los nuevos aparecerán aquí con un aviso sonoro.</div>';return}
+  const tot={};os.forEach(o=>o.items.forEach(i=>{const k=key(i);tot[k]=(tot[k]||0)+i.qty}));
   const mins=o=>o.createdAt?Math.max(0,Math.floor((Date.now()-o.createdAt.seconds*1000)/60000)):0;
   $("#k").innerHTML=`<div class="card"><b>Total pendiente</b><div style="margin-top:6px">`+Object.entries(tot).map(([k,q])=>`<div style="padding:3px 0"><b>${q}×</b> ${esc(k)}</div>`).join("")+`</div></div><h2>Pedidos por mesa (arriba, los que más esperan)</h2>`+
-  orders.map(o=>`<div class="card"><div class="row"><b>Mesa ${esc(o.mesa)}</b><span><span class="tag ${o.status==="nuevo"?"n":""}">${o.status}</span> <span class="m">hace ${mins(o)} min</span></span></div>`+
+  os.map(o=>`<div class="card"><div class="row"><b>Mesa ${esc(o.mesa)}</b><span><span class="tag ${o.status==="nuevo"?"n":""}">${o.status}</span> <span class="m">hace ${mins(o)} min</span></span></div>`+
   o.items.map(i=>`<div style="padding:4px 0">${i.qty}× <b>${esc(i.name)}</b>${i.extras.length?`<span class="m"> + ${i.extras.map(e=>esc(e.name)).join(", ")}</span>`:""}</div>`).join("")+
   `<div style="margin-top:8px">${o.status==="nuevo"?`<button class="w" data-o="${o.id}" data-s="preparando">Empezar</button> `:""}<button data-o="${o.id}" data-s="listo">Hecho</button></div></div>`).join("");
   document.querySelectorAll("[data-o]").forEach(b=>b.onclick=()=>updateDoc(doc(db,"orders",b.dataset.o),{status:b.dataset.s}));
@@ -67,21 +81,48 @@ const buildCap=r=>{const m={};r.forEach(x=>{for(let i=x.d;i<=x.h;i++)m[i]=x.c});
 const rangos=()=>mesasCfg?.rangos||DEF,capMap=()=>mesasCfg?.cap||buildCap(DEF);
 const cap=n=>capMap()[n]??0,NM=()=>Math.max(0,...Object.keys(capMap()).map(Number));
 const plural=n=>n+" comensal"+(n==1?"":"es"),r2=n=>Math.round(n*100)/100;
-const activa=t=>t&&t.active&&t.expiresAt.toMillis()>Date.now();
+const fh=ms=>new Date(ms).toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const srvCfg=()=>normalizar(srvDoc),gracia=()=>srvCfg().gracia;
+// Una mesa está vencida cuando pasa su caducidad o, si guarda la hora de fin de su servicio, cuando pasa ese fin más el margen actual
+const vencida=(t,now)=>t.expiresAt.toMillis()<=now||(!!t.finAt&&t.finAt.toMillis()+gracia()*60000<=now);
+const activa=t=>!!t&&t.active&&!vencida(t,Date.now());
+const rangosTxt=a=>{const o=[];for(let i=0;i<a.length;){let j=i;while(j+1<a.length&&a[j+1]===a[j]+1)j++;if(j-i>=2)o.push(a[i]+"–"+a[j]);else for(let k=i;k<=j;k++)o.push(a[k]);i=j+1}return o.join(", ")};
+function estadoSala(){
+  const now=new Date(),c=srvCfg(),sv=servicioEn(now,c);
+  if(sv)return{sv,txt:`Servicio de ${NOMBRES[sv.key]} (${rango(c[sv.key])}). Las mesas que sigan abiertas se cierran solas a las ${fh(sv.fin.getTime()+c.gracia*60000)}.`};
+  const nx=siguiente(now,c);
+  return{sv:null,txt:"Fuera de horario: no se pueden activar mesas."+(nx?` Próximo servicio: ${NOMBRES[nx.key]}, ${nx.ini.toDateString()===now.toDateString()?"hoy":"mañana"} a las ${fh(nx.ini)}.`:"")}
+}
+// Cierra una mesa (y borra su código) solo si sigue cumpliendo cond: así un cierre lanzado con datos viejos no pisa una mesa recién reactivada
+function cerrarMesa(n,cond,extra){
+  const ref=doc(db,"tables",String(n)),pin=doc(db,"tablePins",String(n));
+  return runTransaction(db,async tx=>{const t=(await tx.get(ref)).data();
+    if(!t||!t.active||!cond(t))return;
+    tx.update(ref,{active:false,closedAt:Timestamp.now(),...extra});tx.delete(pin)})}
+// Cierre automático: sin Cloud Functions lo hace cualquier panel de sala/admin que esté abierto (revisa cada 20 s)
+function barrer(){
+  if(!isSala||!tablesReady)return;
+  Object.entries(tables).forEach(([n,t])=>{
+    if(!t.active||!vencida(t,Date.now())||cerrando.has(n))return;
+    cerrando.add(n);cerrarMesa(n,x=>vencida(x,Date.now()),{cierre:"auto"}).catch(()=>{}).finally(()=>cerrando.delete(n))})}
 $("#gn").oninput=e=>{grupo=Math.max(0,Math.min(40,Math.floor(+e.target.value)||0));renderS()};
 $("#gm").onclick=()=>{grupo=Math.max(0,grupo-1);$("#gn").value=grupo||"";renderS()};
 $("#gp").onclick=()=>{grupo=Math.min(40,grupo+1);$("#gn").value=grupo;renderS()};
 $("#gx").onclick=()=>{grupo=0;$("#gn").value="";renderS()};
 function renderS(){
+  const {sv,txt}=estadoSala();
+  $("#sEst").className="card "+(sv?"ok":"warn");$("#sEst").textContent=txt;
   let h="",ok=[];
   for(let i=1;i<=NM();i++){const t=tables[i],act=activa(t),c=cap(i),cabe=!grupo||c>=grupo;
     if(!act&&grupo&&cabe)ok.push(i);
+    const btn=!sv?"<button disabled>Cerrado</button>":cabe?`<button data-open="${i}">Activar</button>`:"<button disabled>Muy pequeña</button>";
+    const cierre=act?fh(Math.min(t.expiresAt.toMillis(),t.finAt?t.finAt.toMillis()+gracia()*60000:Infinity)):"";
     h+=`<div class="card ${!act&&grupo?(cabe?"fit":"off"):""}" style="${act?"border-color:var(--acc)":""}"><div class="row"><b>Mesa ${i}</b><span class="tag ${act&&!t.ownerUid?"n":""}">${act?(t.ownerUid?"En uso":"Sin escanear"):"Libre"}</span></div>`+
-    `<div style="margin-top:6px"><span class="tag cap" title="Comensales máximos">👥 Máx. ${c}</span>${!act&&grupo&&!cabe?` <span class="tag bad">No caben ${grupo}</span>`:""}</div>`+
-    `<div class="p" style="font-size:26px;margin:8px 0 2px">${act?eur(t.cuenta||0):"–"}</div><div class="m" style="margin-bottom:8px">${act?plural(t.comensales||0)+(t.turno?" – "+(TL[t.turno]||t.turno):""):"&nbsp;"}</div>`+
-    (act?`<div class="m" style="margin-bottom:8px">Código para el cliente: <b style="font-size:22px;letter-spacing:3px;color:var(--ink)">${pins[i]?esc(pins[i].pin):"—"}</b></div><button class="s" data-com="${i}">Comensales</button> <button class="w" data-cobrar="${i}">Cobrar</button> <button class="g" data-pin="${i}" title="Genera un código nuevo y libera la mesa para otro móvil">Código nuevo</button>`:`<button data-open="${i}" ${cabe?"":"disabled"} ${cabe?"":'style="opacity:.5;cursor:not-allowed"'}>${cabe?"Activar":"Muy pequeña"}</button>`)+`</div>`}
+    `<div style="margin-top:6px"><span class="tag cap" title="Comensales máximos">Máx. ${c}</span>${!act&&grupo&&!cabe?` <span class="tag bad">No caben ${grupo}</span>`:""}</div>`+
+    `<div class="p" style="font-size:26px;margin:8px 0 2px">${act?eur(t.cuenta||0):"–"}</div><div class="m" style="margin-bottom:8px">${act?plural(t.comensales||0)+(t.turno?" – "+(TL[t.turno]||t.turno):"")+"<br>Cierre automático: "+cierre:"&nbsp;"}</div>`+
+    (act?`<div class="m" style="margin-bottom:8px">Código para el cliente: <b style="font-size:22px;letter-spacing:3px;color:var(--ink)">${pins[i]?esc(pins[i].pin):"—"}</b></div><button class="s" data-com="${i}">Comensales</button> <button class="w" data-cobrar="${i}">Cobrar</button> <button class="g" data-pin="${i}" title="Genera un código nuevo y libera la mesa para otro móvil">Código nuevo</button>`:btn)+`</div>`}
   $("#sGrid").innerHTML=`<div class="grid">${h}</div>`;
-  $("#gs").textContent=grupo?(ok.length?`Mesas libres para ${grupo}: ${ok.join(", ")}`:`Ninguna mesa libre admite ${grupo} comensales`):"";
+  $("#gs").textContent=grupo?(ok.length?`Mesas libres para ${grupo} (${ok.length}): ${rangosTxt(ok)}`:`Ninguna mesa libre admite ${grupo} comensales`):"";
   document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>abrir(b.dataset.open,false));
   document.querySelectorAll("[data-com]").forEach(b=>b.onclick=()=>abrir(b.dataset.com,true));
   document.querySelectorAll("[data-cobrar]").forEach(b=>b.onclick=()=>cobrar(b.dataset.cobrar));
@@ -95,9 +136,15 @@ async function codigoNuevo(n){
   try{await b.commit()}catch(e){alert("No se pudo cambiar el código.")}
 }
 function abrir(n,edit){
-  const t=tables[n],mx=cap(n),t0=(()=>{const d=new Date();return d.getDay()%6==0||d.getHours()>=cfg.hora?"especial":"diario"})();
+  const t=tables[n],mx=cap(n),now=new Date(),sc=srvCfg(),sv=servicioEn(now,sc);
   if(!mx)return;
-  $("#dlgBody").innerHTML=`<b>${edit?"Comensales":"Activar"} mesa ${n}</b><p class="m">Capacidad de la mesa: <b>${plural(mx)}</b> como máximo</p><p class="m">Comensales</p><div class="row"><button class="g" id="mn">−</button><input id="cm" type="number" min="1" max="${mx}" value="${edit?t.comensales:Math.min(grupo||2,mx)}" style="text-align:center"><button class="g" id="mp">+</button></div><div class="err" id="er" role="alert"></div>`+
+  if(!edit&&!sv){alert("Fuera de horario: las mesas solo se pueden activar durante un servicio.");return}
+  // Menú por defecto: mediodía entre semana = diario; noche y fines de semana = especial (el festivo lo elige el personal a mano)
+  const t0=sv&&sv.key==="mediodia"&&now.getDay()%6!==0?"diario":"especial",
+    cierre=sv?Math.min(Date.now()+H*3600e3,sv.fin.getTime()+sc.gracia*60000):0;
+  $("#dlgBody").innerHTML=`<b>${edit?"Comensales":"Activar"} mesa ${n}</b><p class="m">Capacidad de la mesa: <b>${plural(mx)}</b> como máximo</p>`+
+  (edit?"":`<p class="m">Servicio de ${NOMBRES[sv.key]} (${rango(sc[sv.key])}): la mesa se cerrará sola a las ${fh(cierre)}.</p>`)+
+  `<p class="m">Comensales</p><div class="row"><button class="g" id="mn">−</button><input id="cm" type="number" min="1" max="${mx}" value="${edit?t.comensales:Math.min(grupo||2,mx)}" style="text-align:center"><button class="g" id="mp">+</button></div><div class="err" id="er" role="alert"></div>`+
   (edit?"":`<p class="m">Menú</p><select id="tn"><option value="diario" ${t0=="diario"?"selected":""}>Mediodía entre semana – ${eur(+cfg.diario||0)} por persona</option><option value="especial" ${t0=="especial"?"selected":""}>Noche, fin de semana o festivo – ${eur(+cfg.especial||0)} por persona</option></select>`)+
   `<p class="p" id="bt"></p><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">${edit?"Guardar":"Activar"}</button></div>`;
   const pm=()=>edit?(t.precioMenu||0):(+cfg[$("#tn").value]||0),cm=()=>Math.max(1,Math.floor(+$("#cm").value)||1),valido=()=>cm()<=mx;
@@ -109,24 +156,37 @@ function abrir(n,edit){
   $("#ok").onclick=async()=>{const c=cm(),p=pm();if(c>mx){upd();return}
     $("#ok").disabled=true;
     try{
-      if(edit)await updateDoc(doc(db,"tables",n),{comensales:c,cuenta:increment(r2((c-t.comensales)*p))});
-      else{const sid=crypto.randomUUID(),b=writeBatch(db);
+      if(edit){
+        if(!activa(tables[n])||tables[n].sessionId!==t.sessionId){$("#er").textContent="Esta mesa ya se ha cerrado.";return}
+        await updateDoc(doc(db,"tables",n),{comensales:c,cuenta:increment(r2((c-t.comensales)*p))})}
+      else{const cf=srvCfg(),S=servicioEn(new Date(),cf);
+        if(!S){$("#er").textContent="El servicio ha terminado: ya no se pueden activar mesas.";return}
+        const sid=crypto.randomUUID(),b=writeBatch(db);
         b.set(doc(db,"tablePins",n),{pin:nuevoPin(),sessionId:sid});
-        b.set(doc(db,"tables",n),{active:true,comensales:c,turno:$("#tn").value,precioMenu:p,cuenta:r2(c*p),sessionId:sid,ownerUid:null,openedAt:Timestamp.now(),expiresAt:Timestamp.fromMillis(Date.now()+H*3600e3)});
+        b.set(doc(db,"tables",n),{active:true,comensales:c,turno:$("#tn").value,servicio:S.key,precioMenu:p,cuenta:r2(c*p),sessionId:sid,ownerUid:null,openedAt:Timestamp.now(),finAt:Timestamp.fromMillis(S.fin.getTime()),expiresAt:Timestamp.fromMillis(Math.min(Date.now()+H*3600e3,S.fin.getTime()+cf.gracia*60000))});
         await b.commit()}
       $("#dlg").close()
-    }catch(e){$("#er").textContent="No se pudo guardar: la mesa no admite ese número de comensales o no tienes permiso.";$("#ok").disabled=false}};
+    }catch(e){$("#er").textContent="No se pudo guardar: la mesa no admite ese número de comensales o no tienes permiso."}
+    finally{$("#ok").disabled=false}};
 }
 
 // ---- MESAS (solo admin): capacidad de cada tramo de mesas
 function readDraft(){draft=[...document.querySelectorAll("[data-rg]")].map(r=>({d:+r.querySelector('[data-k="d"]').value,h:+r.querySelector('[data-k="h"]').value,c:+r.querySelector('[data-k="c"]').value}))}
 let isAdm=false;
+const mayus=s=>s[0].toUpperCase()+s.slice(1);
+function leerH(){const o={mediodia:{},noche:{}};document.querySelectorAll("[data-h]").forEach(i=>{const [a,b]=i.dataset.h.split(".");if(b)o[a][b]=i.value;else o.gracia=i.value===""?NaN:Math.floor(+i.value)});return o}
 function renderM(){
   if(!isAdm)return;
-  const r=draft||rangos();
-  $("#m").innerHTML=`<div class="card"><b>Capacidad de las mesas</b><p class="m">Solo el admin puede cambiarla. Sala ve la capacidad de cada mesa y no puede asignar más comensales de los permitidos (lo comprueban también las reglas de Firestore).</p>`+
+  const r=draft||rangos(),hd=hdraft||srvCfg();
+  $("#m").innerHTML=`<div class="card"><b>Horarios de servicio</b><p class="m">Según la hora, la mesa usa el menú de mediodía o el de noche, y solo se pueden activar mesas dentro de un servicio. Para cerrar a medianoche pon 00:00.</p><div class="grid">`+
+  ["mediodia","noche"].map(k=>`<label class="m">${mayus(NOMBRES[k])}: abre<input type="time" data-h="${k}.ini" value="${hd[k].ini}"></label><label class="m">${mayus(NOMBRES[k])}: cierra<input type="time" data-h="${k}.fin" value="${hd[k].fin}"></label>`).join("")+
+  `<label class="m">Margen de cierre (minutos, de 0 a 30)<input type="number" min="0" max="30" data-h="gracia" value="${hd.gracia}"></label></div><p class="m">Pasada la hora de cierre más este margen, las mesas que sigan abiertas se cierran solas y sus pedidos pendientes se cancelan. Las cierra cualquier panel de sala o admin que esté abierto; mientras tanto, los clientes ya no pueden pedir.</p><p><button id="hSave">Guardar horarios</button> <span class="m" id="hMsg"></span></p></div>`+
+  `<div class="card"><b>Capacidad de las mesas</b><p class="m">Solo el admin puede cambiarla. Sala ve la capacidad de cada mesa y no puede asignar más comensales de los permitidos (lo comprueban también las reglas de Firestore).</p>`+
   r.map((x,i)=>`<div class="grid" data-rg="${i}" style="align-items:end;margin-bottom:8px"><label class="m">Desde la mesa<input type="number" min="1" data-k="d" value="${x.d}"></label><label class="m">Hasta la mesa<input type="number" min="1" data-k="h" value="${x.h}"></label><label class="m">Comensales máx.<input type="number" min="1" max="40" data-k="c" value="${x.c}"></label><button class="g" data-del="${i}">Quitar tramo</button></div>`).join("")+
   `<p><button class="s" id="mAdd">Añadir tramo</button> <button id="mSave">Guardar</button> <span class="m" id="mMsg"></span></p></div>`;
+  document.querySelectorAll("[data-h]").forEach(i=>i.oninput=()=>{hdraft=leerH()});
+  $("#hSave").onclick=async()=>{const c=leerH(),e=validar(c);if(e){$("#hMsg").textContent=e;return}
+    try{await setDoc(doc(db,"config","servicios"),c);hdraft=null;$("#hMsg").textContent="Guardado"}catch(e){$("#hMsg").textContent="No se pudo guardar (¿tu cuenta es admin?)"}};
   document.querySelectorAll("[data-rg] input").forEach(i=>i.oninput=readDraft);
   document.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>{readDraft();draft.splice(+b.dataset.del,1);renderM()});
   $("#mAdd").onclick=()=>{readDraft();const last=draft[draft.length-1];draft.push({d:last?last.h+1:1,h:last?last.h+1:1,c:4});renderM()};
@@ -134,35 +194,40 @@ function renderM(){
     v.forEach((x,i)=>{if(![x.d,x.h,x.c].every(Number.isInteger)||x.d<1||x.h<x.d||x.c<1||x.c>40)err="Revisa los números: desde ≤ hasta y capacidad entre 1 y 40.";else if(i&&x.d<=v[i-1].h)err="Los tramos no pueden solaparse."});
     if(!v.length)err="Añade al menos un tramo.";
     if(err){$("#mMsg").textContent=err;return}
-    try{await setDoc(doc(db,"config","mesas"),{rangos:v,cap:buildCap(v)});draft=null;$("#mMsg").textContent="Guardado ✓"}catch(e){$("#mMsg").textContent="No se pudo guardar (¿tu cuenta es admin?)"}};
+    try{await setDoc(doc(db,"config","mesas"),{rangos:v,cap:buildCap(v)});draft=null;$("#mMsg").textContent="Guardado"}catch(e){$("#mMsg").textContent="No se pudo guardar (¿tu cuenta es admin?)"}};
 }
 function cobrar(n){
   const t=tables[n],base=r2((t.comensales||0)*(t.precioMenu||0)),sup=r2((t.cuenta||0)-base);
-  $("#dlgBody").innerHTML=`<b>Cuenta mesa ${n}</b><div class="row" style="padding:6px 0"><span>Menú ${esc(TL[t.turno]||t.turno||"")}: ${plural(t.comensales||0)} × ${eur(t.precioMenu||0)}</span><span>${eur(base)}</span></div><div class="row" style="padding:6px 0"><span>Suplementos y extras</span><span>${eur(sup)}</span></div><p class="p" style="font-size:24px">Total: ${eur(t.cuenta||0)}</p><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">Cobrado: cerrar mesa</button></div>`;
+  $("#dlgBody").innerHTML=`<b>Cuenta mesa ${n}</b><div class="row" style="padding:6px 0"><span>Menú ${esc(TL[t.turno]||t.turno||"")}: ${plural(t.comensales||0)} × ${eur(t.precioMenu||0)}</span><span>${eur(base)}</span></div><div class="row" style="padding:6px 0"><span>Suplementos y extras</span><span>${eur(sup)}</span></div><p class="p" style="font-size:24px">Total: ${eur(t.cuenta||0)}</p><p class="m">Al cerrar la mesa, los pedidos que sigan sin hacer en cocina se cancelan y el cliente ya no puede pedir.</p><div class="err" id="er" role="alert"></div><div class="row"><button class="g" id="c">Cancelar</button><button id="ok">Cobrado: cerrar mesa</button></div>`;
   $("#dlg").showModal();$("#c").onclick=()=>$("#dlg").close();
-  $("#ok").onclick=async()=>{await updateDoc(doc(db,"tables",n),{active:false});$("#dlg").close()};
+  $("#ok").onclick=async()=>{$("#ok").disabled=true;
+    try{await cerrarMesa(n,x=>x.sessionId===t.sessionId,{cierre:"cobrado"});$("#dlg").close()}
+    catch(e){$("#er").textContent="No se pudo cerrar la mesa. Inténtalo de nuevo.";$("#ok").disabled=false}};
 }
 
 // ---- CARTA (solo admin): precios del menú y platos por solapas
 // Foto del plato: se reduce en el navegador (máx. 320 px, JPEG) y se guarda en el propio documento del plato; no hace falta Firebase Storage
 const reducir=f=>new Promise((ok,ko)=>{const im=new Image(),u=URL.createObjectURL(f);im.onload=()=>{const k=Math.min(1,320/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);ok(c.toDataURL("image/jpeg",.72))};im.onerror=()=>ko(new Error("img"));im.src=u});
 const CATS=CATEGORIAS,EJ=PLATOS,PDFCATS=new Set(CATEGORIAS);let tabC=null;
+// Servicio en el que se ofrece cada plato: vacío = en los dos menús
+const svOpts=v=>[["","Mediodía y noche"],["mediodia","Solo mediodía"],["noche","Solo noche"]].map(([k,l])=>`<option value="${k}" ${k===v?"selected":""}>${l}</option>`).join("");
 function renderC(){
   const cats=[...new Set([...CATS,...menu.map(d=>d.category||"Carta")])];if(!cats.includes(tabC))tabC=cats[0];
-  $("#c").innerHTML=`<div class="card"><b>Precio del menú por persona</b><div class="grid" style="margin-top:8px"><label class="m">Mediodía entre semana (€)<input id="pd" type="number" step="0.01" value="${cfg.diario}"></label><label class="m">Noche, fin de semana y festivos (€)<input id="pn" type="number" step="0.01" value="${cfg.especial}"></label><label class="m">Noche desde las (hora)<input id="ph" type="number" min="0" max="23" value="${cfg.hora}"></label></div><p><button id="sp">Guardar precios</button></p></div>`+
-  `<div class="card"><b>Añadir plato</b><p class="m">Si está incluido en el menú, deja el suplemento en 0.</p><p><input id="nn" placeholder="Nombre"></p><p><input id="nc" list="cl" value="${esc(tabC)}" placeholder="Categoría"><datalist id="cl">${cats.map(c=>`<option value="${esc(c)}">`).join("")}</datalist></p><p><input id="np" type="number" step="0.01" placeholder="Suplemento € (0 = incluido)"></p><p><input id="nd" placeholder="Descripción (opcional)"></p><p><input id="na" placeholder="Alérgenos, p. ej. B-G-N (opcional)"></p><p><input id="ne" placeholder="Extras: queso:1.5, huevo:1"></p><p><label class="m">Foto (opcional)<input type="file" id="nf" accept="image/*"></label></p><p><label class="m"><input type="checkbox" id="nb" style="width:auto"> Cuenta como bebida obligatoria</label></p><button id="add">Guardar plato</button> ${menu.length?'<button class="s" id="seed">Restaurar carta del PDF</button> <button class="g" id="clr">Borrar todos los platos</button>':'<button class="s" id="seed">Cargar carta del PDF</button>'}</div>`+
+  $("#c").innerHTML=`<div class="card"><b>Precio del menú por persona</b><div class="grid" style="margin-top:8px"><label class="m">Mediodía entre semana (€)<input id="pd" type="number" step="0.01" value="${cfg.diario}"></label><label class="m">Noche, fin de semana y festivos (€)<input id="pn" type="number" step="0.01" value="${cfg.especial}"></label></div><p><button id="sp">Guardar precios</button></p></div>`+
+  `<div class="card"><b>Añadir plato</b><p class="m">Si está incluido en el menú, deja el suplemento en 0.</p><p><input id="nn" placeholder="Nombre"></p><p><input id="nc" list="cl" value="${esc(tabC)}" placeholder="Categoría"><datalist id="cl">${cats.map(c=>`<option value="${esc(c)}">`).join("")}</datalist></p><p><input id="np" type="number" step="0.01" placeholder="Suplemento € (0 = incluido)"></p><p><input id="nd" placeholder="Descripción (opcional)"></p><p><label class="m">Servicio<select id="ns">${svOpts("")}</select></label></p><p><input id="na" placeholder="Alérgenos, p. ej. B-G-N (opcional)"></p><p><input id="ne" placeholder="Extras: queso:1.5, huevo:1"></p><p><label class="m">Foto (opcional)<input type="file" id="nf" accept="image/*"></label></p><p><label class="m"><input type="checkbox" id="nb" style="width:auto"> Cuenta como bebida obligatoria</label></p><button id="add">Guardar plato</button> ${menu.length?'<button class="s" id="seed">Restaurar carta del PDF</button> <button class="g" id="clr">Borrar todos los platos</button>':'<button class="s" id="seed">Cargar carta del PDF</button>'}</div>`+
   `<div class="tabs">${cats.map(c=>`<button class="${c===tabC?"":"s"}" data-tc="${esc(c)}">${esc(c)}</button>`).join("")}</div>`+
-  menu.filter(d=>(d.category||"Carta")===tabC).map(d=>`<div class="card row"><div class="dh">${d.foto?`<img class="thm" src="${esc(d.foto)}" alt="">`:""}<div><b>${d.num?esc(d.num)+" ":""}${esc(d.name)}</b><div class="m">${d.sub?esc(d.sub)+". ":""}${esc(d.desc||"")}${d.alerg?" ("+esc(d.alerg)+")":""}${(d.extras||[]).length?" Extras: "+d.extras.map(e=>esc(e.name)+" +"+eur(e.price)).join(", "):""}</div><div style="margin-top:6px"><button class="s" data-fb="${d.id}">${d.foto?"Cambiar foto":"Subir foto"}</button> <button class="g" data-fu="${d.id}">Enlace</button>${d.foto?` <button class="g" data-fq="${d.id}">Quitar foto</button>`:""}<input type="file" accept="image/*" data-ff="${d.id}" hidden></div></div></div><div><input type="number" step="0.01" value="${d.price}" data-p="${d.id}" style="width:80px" aria-label="Suplemento"> <button class="g" data-d="${d.id}">Borrar</button></div></div>`).join("");
+  menu.filter(d=>(d.category||"Carta")===tabC).map(d=>`<div class="card row"><div class="dh">${d.foto?`<img class="thm" src="${esc(d.foto)}" alt="">`:""}<div><b>${d.num?esc(d.num)+" ":""}${esc(d.name)}</b><div class="m">${d.sub?esc(d.sub)+". ":""}${esc(d.desc||"")}${d.alerg?" ("+esc(d.alerg)+")":""}${(d.extras||[]).length?" Extras: "+d.extras.map(e=>esc(e.name)+" +"+eur(e.price)).join(", "):""}</div><div style="margin-top:6px"><button class="s" data-fb="${d.id}">${d.foto?"Cambiar foto":"Subir foto"}</button> <button class="g" data-fu="${d.id}">Enlace</button>${d.foto?` <button class="g" data-fq="${d.id}">Quitar foto</button>`:""}<input type="file" accept="image/*" data-ff="${d.id}" hidden></div></div></div><div><input type="number" step="0.01" value="${d.price}" data-p="${d.id}" style="width:80px" aria-label="Suplemento"> <button class="g" data-d="${d.id}">Borrar</button><div style="margin-top:6px"><select data-sv="${d.id}" aria-label="Servicio en el que se ofrece">${svOpts(d.servicio||"")}</select></div></div></div>`).join("");
   document.querySelectorAll("[data-fb]").forEach(b=>b.onclick=()=>document.querySelector(`[data-ff="${b.dataset.fb}"]`).click());
   document.querySelectorAll("[data-ff]").forEach(i=>i.onchange=async()=>{if(!i.files[0])return;try{await updateDoc(doc(db,"menu",i.dataset.ff),{foto:await reducir(i.files[0])})}catch(e){alert("No se pudo subir la foto. Prueba con otra imagen.")}});
   document.querySelectorAll("[data-fu]").forEach(b=>b.onclick=()=>{const u=prompt("Pega el enlace de la foto (https://… o una ruta de tu repositorio, p. ej. fotos/nigiri-shake.jpg):");if(u&&u.trim())updateDoc(doc(db,"menu",b.dataset.fu),{foto:u.trim()})});
   document.querySelectorAll("[data-fq]").forEach(b=>b.onclick=()=>updateDoc(doc(db,"menu",b.dataset.fq),{foto:""}));
-  $("#sp").onclick=()=>setDoc(doc(db,"config","precios"),{diario:+$("#pd").value||0,especial:+$("#pn").value||0,hora:+$("#ph").value||17});
+  $("#sp").onclick=()=>setDoc(doc(db,"config","precios"),{diario:+$("#pd").value||0,especial:+$("#pn").value||0});
   document.querySelectorAll("[data-tc]").forEach(b=>b.onclick=()=>{tabC=b.dataset.tc;renderC()});
-  $("#add").onclick=async()=>{const ex=$("#ne").value.split(",").map(x=>x.split(":")).filter(x=>x[0].trim()&&x[1]).map(x=>({name:x[0].trim(),price:+x[1]}));if(!$("#nn").value)return;tabC=$("#nc").value||"Carta";let ft="";try{if($("#nf").files[0])ft=await reducir($("#nf").files[0])}catch(e){}addDoc(collection(db,"menu"),{foto:ft,name:$("#nn").value,category:tabC,desc:$("#nd").value,alerg:$("#na").value.toUpperCase(),price:+$("#np").value||0,extras:ex,beb:$("#nb").checked,active:true})};
-  if($("#seed"))$("#seed").onclick=async()=>{if(menu.length&&!confirm("Se borrarán los platos actuales y se cargará la carta del PDF. Las fotos de los platos que coincidan se conservan. ¿Seguir?"))return;const fotos={};menu.forEach(d=>{if(d.foto)fotos[d.category+"|"+d.name]=d.foto});const ops=[...menu.map(d=>b=>b.delete(doc(db,"menu",d.id))),...EJ.map(p=>b=>b.set(doc(collection(db,"menu")),fotos[p.category+"|"+p.name]?{...p,foto:fotos[p.category+"|"+p.name]}:p))];for(let i=0;i<ops.length;i+=400){const b=writeBatch(db);ops.slice(i,i+400).forEach(f=>f(b));await b.commit()}};
+  $("#add").onclick=async()=>{const ex=$("#ne").value.split(",").map(x=>x.split(":")).filter(x=>x[0].trim()&&x[1]).map(x=>({name:x[0].trim(),price:+x[1]}));if(!$("#nn").value)return;tabC=$("#nc").value||"Carta";let ft="";try{if($("#nf").files[0])ft=await reducir($("#nf").files[0])}catch(e){}addDoc(collection(db,"menu"),{foto:ft,name:$("#nn").value,category:tabC,desc:$("#nd").value,alerg:$("#na").value.toUpperCase(),price:+$("#np").value||0,extras:ex,beb:$("#nb").checked,servicio:$("#ns").value,active:true})};
+  if($("#seed"))$("#seed").onclick=async()=>{if(menu.length&&!confirm("Se borrarán los platos actuales y se cargará la carta del PDF. Las fotos y el servicio (mediodía/noche) de los platos que coincidan se conservan. ¿Seguir?"))return;const keep={};menu.forEach(d=>{if(d.foto||d.servicio)keep[d.category+"|"+d.name]={foto:d.foto||"",servicio:d.servicio||""}});const ops=[...menu.map(d=>b=>b.delete(doc(db,"menu",d.id))),...EJ.map(p=>b=>{const k=keep[p.category+"|"+p.name];b.set(doc(collection(db,"menu")),k?{...p,...(k.foto?{foto:k.foto}:{}),servicio:k.servicio}:p)})];for(let i=0;i<ops.length;i+=400){const b=writeBatch(db);ops.slice(i,i+400).forEach(f=>f(b));await b.commit()}};
   if($("#clr"))$("#clr").onclick=()=>{if(confirm("¿Borrar TODOS los platos de la carta?"))menu.forEach(d=>deleteDoc(doc(db,"menu",d.id)))};
   document.querySelectorAll("[data-p]").forEach(i=>i.onchange=()=>updateDoc(doc(db,"menu",i.dataset.p),{price:+i.value||0}));
   document.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>deleteDoc(doc(db,"menu",b.dataset.d)));
+  document.querySelectorAll("[data-sv]").forEach(i=>i.onchange=()=>updateDoc(doc(db,"menu",i.dataset.sv),{servicio:i.value}));
 }
 </script></body></html>
